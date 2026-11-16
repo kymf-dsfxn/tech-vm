@@ -345,6 +345,9 @@ def cmd_identity():
 # -- id -----------------------------------------------------------------------
 
 def cmd_id():
+    # Root first: without it the key is unreadable, and "no identity yet" would
+    # send the operator to 'identity' - the wrong remedy (see state_readable).
+    require_root("id")
     require_mount()
     if not have_identity():
         die("no identity yet. Run 'sudo sync-node identity'.")

@@ -34,8 +34,10 @@ and is ported verbatim; deviations are listed in the port's commit message.
 - Commands: `identity | id | render | ensure | marker | status | gui |
   normalise`; options `--force`, `--quiet`, `--create` (marker), `--check`
   (normalise), `--brief` (status), `-h/--help`.
-- `status`, `gui` and `marker` (report mode) run without root; `id` needs
-  root in practice (identity behind 0700). `normalise` needs root.
+- `status`, `gui` and `marker` (report mode) run without root. `id` refuses
+  without root (identity behind 0700), and never says "no identity" to an
+  unprivileged caller: that would send the operator to `identity`.
+  `normalise` needs root.
 - The GUI address is read from the rendered config, then the template, then
   the default `0.0.0.0:8384`. Never a constant.
 - `status --brief` prints one line only when the folder has pull errors, and
