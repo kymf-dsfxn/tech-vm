@@ -114,7 +114,7 @@ Do not put a personal `-s` path in a project's `.mvn/maven.config`. That file is
 
 An error that names `https://repo.maven.apache.org/maven2` for a `com.evry.micos` artifact means the build ran with the neutral default, usually because direnv did not load. The default context also caches the failure in `~/.m2/repository` ("This failure was cached in the local repository"). The company context uses its own local repository, so the cached failure has no effect there. Delete `~/.m2/repository/com/evry` to clear it.
 
-A `FileNotFoundException` for `.git/.probe-*` after BUILD SUCCESS comes from JGit in `git-commit-id-maven-plugin`. JGit measures the filesystem timestamp resolution in a background thread and saves the result in `~/.config/jgit/config`. A short build exits first, so JGit measures again on every build. The build result is correct. `jgit-measure.sh` in `wd.tb_build/maven-setup/` completes and saves the measurement once. The saved key contains the Java version, so run it again after a JDK update.
+A `FileNotFoundException` for `.git/.probe-*` after BUILD SUCCESS comes from JGit in `git-commit-id-maven-plugin`. JGit measures the filesystem timestamp resolution in a background thread and saves the result in `~/.config/jgit/config`. A short build exits first, so JGit measures again on every build. The build result is correct. `capability.multi-company-build.jgit-measure.sh` in this repository completes and saves the measurement once. The saved key contains the Java version, so run it again after a JDK update.
 
 To check the active context, run `echo $MAVEN_ARGS` in a repository. For full detail, run `mvn -X validate | grep -E 'user settings|local repository|mirror'`.
 
