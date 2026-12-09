@@ -50,7 +50,8 @@ is why it happens at first boot rather than at install.
 sudo data-disk init      # one-time per disk: partition, luksFormat, mkfs.ext4,
                          # share layout and folder marker
 sudo data-disk unlock    # cryptsetup open, mount, permissions, gated services up
-sudo data-disk lock      # gated services down, umount, cryptsetup close
+sudo data-disk lock      # idle SMB clients off, gated services down, umount,
+                         # cryptsetup close
      data-disk status    # current state; runs without root, see below
 sudo data-disk lock --force   # kill the holders when umount says busy
 ```
@@ -58,7 +59,9 @@ sudo data-disk lock --force   # kill the holders when umount says busy
 `init` refuses a disk that already carries a LUKS header unless `--force`,
 which is what makes attaching an existing data disk safe. `unlock` is
 idempotent. `lock` refuses a busy mount and prints the `fuser -vm` holder list
-rather than doing anything destructive.
+rather than doing anything destructive, then restarts the gated services, so a
+refused lock leaves the node as it found it. An idle SMB connection is not a
+holder, and `lock` ends it itself (see "Samba: the deliberate exception").
 
 `data-disk status --brief` also runs at login via
 `/etc/update-motd.d/98-data-disk`: with manual unlock, "is the data disk up
@@ -239,6 +242,24 @@ A non-zero `root preexec` with `root preexec close = yes` tears the connection
 down before any I/O reaches the directory. The test is on the mount, not the
 share directory, which is the right question: the share lives inside the mount,
 so a bare mountpoint has no share to serve.
+
+Staying up has one cost at `lock`. smbd serves each client connection from its
+own process, and that process keeps its working directory in the share for as
+long as the connection lives. Windows keeps an idle SMB connection open for
+reuse after the drive is unmapped, so an idle client alone makes `umount`
+report busy (seen on 2026-12-09: a `k-ctrl stop` failed three lock attempts on
+exactly this). `lock` therefore separates the two cases before it stops
+anything:
+
+- Files a client still has open (from `smbstatus --json`, live smbd processes
+  only) are a real holder. `lock` lists them and refuses, unless `--force`.
+- Otherwise every smbd process still holding the mount is idle. `lock` ends
+  it with SIGTERM, which looks to the client like a dropped connection. The
+  client reconnects on demand, and `root preexec` refuses it once the disk is
+  locked.
+
+If `smbstatus` cannot answer, `lock` ends no smbd process and leaves it to the
+ordinary busy check.
 
 The share points at `/srv/dsfxn/share` (one level below the data root, so
 `.platform` is never served). Four settings make every SMB write match the

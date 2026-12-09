@@ -20,6 +20,11 @@ and is ported verbatim; deviations are listed in the port's commit message.
   reuse a partition that carries a filesystem other than LUKS unless `--force`.
 - Output prefixes: `==> ` (log), four spaces (info), `    WARNING: ` to
   stderr (warn), `ERROR: ` to stderr (die).
+- `lock` refuses, before stopping anything, while a live smbd process holds
+  files open on the data disk (unless `--force`). It then ends any smbd
+  process still holding the mount (an idle connection) with SIGTERM, but only
+  when `smbstatus --json` answered. A busy `umount` without `--force` prints
+  the `fuser -vm` list, restarts the gated services, and exits 1.
 - MOTD consumes `status --brief` (one line, `data disk: ...`), followed by
   `sync-node status --brief`.
 - `init` and `unlock` create `share/` (`2775 dsfxn:dsfxn`), `.platform/`

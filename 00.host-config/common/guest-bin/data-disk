@@ -10,11 +10,14 @@
 # capability.encrypted-datadisk.md.
 # =============================================================================
 
+import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 import platform_node as pn
 
@@ -58,6 +61,9 @@ NAMED_USER = _D["named_user"]
 # up and the share stanza gates itself.
 DATA_DISK_SERVICES = [f"syncthing@{_D['sync_user']}.service"]
 
+# How long an smbd client process gets to exit after SIGTERM.
+SMB_EXIT_SECONDS = 5.0
+
 FORCE = False
 BRIEF = False
 
@@ -92,8 +98,10 @@ Commands:
             Refuses a disk that already carries a LUKS header unless --force.
   unlock    cryptsetup open, mount {DATA_MOUNT}, set permissions, start the
             services gated on the mount, copy the SSH keys to ~/.ssh/keys.
-  lock      Stop the gated services, unmount, cryptsetup close. Refuses if the
-            mount is busy; --force kills the holders first.
+  lock      End idle SMB client connections, stop the gated services,
+            unmount, cryptsetup close. Refuses, and leaves everything running,
+            if an SMB client has files open or anything else holds the mount;
+            --force disconnects and kills the holders first.
   status    Report the current state. The only command that runs without root,
             but two facts need it and are reported as "not readable" rather than
             guessed: the LUKS header, behind root:disk on {DATA_PART}, and the
@@ -325,6 +333,121 @@ def stop_gated_services():
             warn(f"{service} failed to stop")
 
 
+# -- SMB clients ---------------------------------------------------------------------
+# smbd serves the share from one process per client connection, and that process
+# keeps its working directory inside the share for as long as the connection
+# lives - with no file open, and after the client has unmapped the drive (Windows
+# keeps an idle SMB connection for reuse). An idle client is therefore enough to
+# make umount report busy. lock tells the two cases apart: files a client still
+# has open are a real holder and refuse the lock like any other; an idle
+# connection holds nothing, so lock ends it.
+
+def smb_status():
+    """`smbstatus --json` as a dict, or None when it cannot say. None means
+    "unknown", never "no clients"."""
+    if shutil.which("smbstatus") is None:
+        return None
+    output = capture(["smbstatus", "--json"])
+    try:
+        return json.loads(output) if output else None
+    except ValueError:
+        return None
+
+
+def _pid_alive(pid):
+    return os.path.isdir(f"/proc/{pid}")
+
+
+def smb_open_files(status):
+    """Sorted (client, path) pairs for files SMB clients hold open on the data
+    disk. Only opens held by a live smbd process count: a disconnected durable
+    handle is a record kept for a reconnect, not an open file."""
+    clients = {}
+    for session in (status.get("sessions") or {}).values():
+        pid = str(session.get("server_id", {}).get("pid", ""))
+        clients[pid] = session.get("remote_machine") or "unknown client"
+    prefix = DATA_MOUNT.rstrip("/") + "/"
+    found = set()
+    for path, entry in (status.get("open_files") or {}).items():
+        if path != DATA_MOUNT and not path.startswith(prefix):
+            continue
+        for held in (entry.get("opens") or {}).values():
+            pid = str(held.get("server_id", {}).get("pid", ""))
+            if pid.isdigit() and _pid_alive(pid):
+                found.add((clients.get(pid, "unknown client"), path))
+    return sorted(found)
+
+
+def mount_holder_pids():
+    """PIDs holding the data mount. fuser writes only the PIDs to stdout; the
+    access letters and names go to stderr."""
+    if shutil.which("fuser") is None:
+        return []
+    result = run(["fuser", "-m", DATA_MOUNT], stdout=subprocess.PIPE,
+                 stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    return [int(pid) for pid in re.findall(r"\d+", result.stdout or "")]
+
+
+def is_smbd(pid):
+    # By executable, not by name: smbd retitles its client processes
+    # ("smbd: client [10.66.81.1]").
+    try:
+        return os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "smbd"
+    except OSError:
+        return False
+
+
+def check_smb_open_files():
+    """Refuse the lock, before anything is stopped, while an SMB client has
+    files open on the data disk. Returns the smbstatus snapshot, or None when
+    smbstatus cannot say - and then no smbd process is ended for being idle."""
+    status = smb_status()
+    if status is None:
+        info("smbstatus unavailable; SMB clients are left to the busy check")
+        return None
+    open_files = smb_open_files(status)
+    if not open_files:
+        return status
+    if not FORCE:
+        warn("SMB clients still have files open on the data disk:")
+        for client, path in open_files[:10]:
+            print(f"    {client}  {path}")
+        if len(open_files) > 10:
+            print(f"    ... and {len(open_files) - 10} more")
+        die("Nothing was stopped or unmounted. Close the files on the client, or\n"
+            "       unmap the drive there, or run 'data-disk lock --force' to\n"
+            "       disconnect the client anyway.")
+    warn(f"--force: disconnecting SMB clients with {len(open_files)} file(s) open")
+    return status
+
+
+def end_smb_clients():
+    """End every smbd client process that still holds the data mount.
+
+    Called only once check_smb_open_files has passed, so without --force these
+    processes serve no open file: ending one is the same as its connection
+    dropping, and the client reconnects on demand - which root preexec refuses
+    once the disk is locked. smbd exits cleanly on SIGTERM.
+    """
+    holders = [pid for pid in mount_holder_pids() if is_smbd(pid)]
+    if not holders:
+        return
+    log(f"End SMB client connection(s) holding {DATA_MOUNT}: "
+        f"pid {', '.join(map(str, holders))}")
+    for pid in holders:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + SMB_EXIT_SECONDS
+    while any(_pid_alive(pid) for pid in holders) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    remaining = [pid for pid in holders if _pid_alive(pid)]
+    if remaining:
+        warn(f"smbd pid {', '.join(map(str, remaining))} did not exit; "
+             "the unmount may report busy")
+
+
 # -- init ------------------------------------------------------------------------
 
 def cmd_init():
@@ -453,9 +576,14 @@ def cmd_unlock():
 def cmd_lock():
     require_root("lock")
 
+    # Open SMB files refuse the lock before anything is stopped.
+    smb_known = is_mounted() and check_smb_open_files() is not None
+
     stop_gated_services()
 
     if is_mounted():
+        if smb_known:
+            end_smb_clients()
         log(f"Unmount {DATA_MOUNT}")
         if run(["umount", DATA_MOUNT], stderr=subprocess.DEVNULL).returncode != 0:
             if not FORCE:
@@ -468,6 +596,9 @@ def cmd_lock():
                         print(f"    {line}")
                 else:
                     warn(f"fuser not available (install psmisc) - try: lsof +D {DATA_MOUNT}")
+                # A refused lock leaves the node as it found it: the data disk
+                # is still mounted, so its consumers go back up.
+                start_gated_services()
                 die("Nothing was unmounted. Close the holders, or run\n"
                     "       'data-disk lock --force' to kill them and unmount anyway.")
             warn(f"--force: killing processes holding {DATA_MOUNT}")

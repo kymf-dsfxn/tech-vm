@@ -33,12 +33,27 @@ Host cosng-tunnel
     # SOCKS proxy
     DynamicForward 127.0.0.1:12345
 
-    # Static tunnels (ASE, IQ, PG)
+    # Sybase ASE DEV
     LocalForward 127.0.0.1:44103 dat-aca-r-syb02.unix.cosng.net:4103
+    
+    # Sybase IQ DEV
     LocalForward 127.0.0.1:44110 dat-dbi-r-syb01.unix.cosng.net:4110
+    
+    # Postgres DEV (non-pci)
     LocalForward 127.0.0.1:46500 pg-dbn-r-c02.unix.cosng.net:6500
+    
+    # Postgres DEV (pci)
     LocalForward 127.0.0.1:46501 pg-dbi-r-c02.unix.cosng.net:6500
+    
+    # BigData Sybase IQ
+    LocalForward 127.0.0.1:49334 dapmicos01x.unix.cosng.net:49334
+    
+    # BigData Sybase ASE
+    LocalForward 127.0.0.1:44266 dapmicos01x.unix.cosng.net:4266
 
+    # BigData Postgres
+    LocalForward 127.0.0.1:46502 alp-aca-mic30.unix.cosng.net:6500
+    
     # Reliability
     ExitOnForwardFailure yes
     ServerAliveInterval 60
