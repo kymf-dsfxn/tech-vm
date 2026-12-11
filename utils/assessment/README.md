@@ -48,7 +48,7 @@ compared with the list after it.
 | --- | --- |
 | `guest/collect-guest.py` | 1.2.0 (with `guest/share_scan.py`) |
 | `windows/Collect-Host.ps1` | 1.1.0 |
-| `nas/collect-nas.py` | 1.0.0 (one hash over it and `collect-nas.sh`) |
+| `nas/collect-nas.py` | 1.0.1 (one hash over it and `collect-nas.sh`) |
 | `manifest/share-manifest.py` | 1.0.0 (`--version`, and line 1 of each manifest) |
 
 A copy that prints an older version, or the same version with a different
@@ -79,7 +79,8 @@ NAS, from a guest, as the named user:
 /srv/dsfxn/share/10.dev/10.repos/gh-dsfxn/tech-vm/utils/assessment/nas/collect-nas.py
 ```
 
-It runs `collect-nas.sh` on `dsfxn@nas-01` through `ssh ... 'sh -s'`
+It runs `collect-nas.sh` on `dsfxn@sync.disfix.net`, the hub's name, which
+resolves to the NAS on the home LAN, through `ssh ... 'sh -s'`
 (`--target` changes the account), so nothing is copied to the NAS, and asks
 for the password if no key works. The bundle goes to
 `assessments/<yyyymmdd>/NAS/`. The hub API key stays on the NAS: the script

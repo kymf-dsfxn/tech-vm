@@ -10,7 +10,7 @@
 # ssh runs with agent and every other forwarding off. The hub API key never
 # leaves the NAS: collect-nas.sh uses it there and prints only the answers.
 #
-#   collect-nas.py [--target dsfxn@nas-01] [--out DIR]
+#   collect-nas.py [--target dsfxn@sync.disfix.net] [--out DIR]
 #   collect-nas.py --from-transcript FILE     # re-read a saved raw/transcript.txt
 # =============================================================================
 
@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath
 
 # Bump on every change to this file or collect-nas.sh: patch for a fix, minor
 # for a new check, major with SCHEMA.
-COLLECTOR_VERSION = "1.0.0"
+COLLECTOR_VERSION = "1.0.1"
 SCHEMA = "tech-vm.assessment.nas/1"
 
 HERE = Path(__file__).resolve()
@@ -35,7 +35,9 @@ SCRIPT = HERE.with_name("collect-nas.sh")
 # One hash over both halves: a stale copy of either shows.
 SELF_SHA = hashlib.sha256(HERE.read_bytes() + SCRIPT.read_bytes()).hexdigest()[:12]
 COLLECTOR_ID = f"collect-nas {COLLECTOR_VERSION} (sha256 {SELF_SHA})"
-DEFAULT_TARGET = "dsfxn@nas-01"
+# The hub's platform name: the guests resolve it to the NAS on the home LAN.
+# The NAS host name (nas-01) is not in DNS.
+DEFAULT_TARGET = "dsfxn@sync.disfix.net"
 SSH_OPTS = ("-T", "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
             "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no")
 

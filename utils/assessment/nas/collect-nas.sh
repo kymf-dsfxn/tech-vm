@@ -4,7 +4,7 @@
 # collect-nas.sh - the NAS half of the NAS assessment collector. Read-only.
 #
 # collect-nas.py sends it to the NAS and reads its output:
-#   ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes <user>@nas-01 'sh -s' < collect-nas.sh
+#   ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes <user>@sync.disfix.net 'sh -s' < collect-nas.sh
 # It needs busybox sh and the QTS tools only, and writes nothing on the NAS.
 # It prints raw facts in blocks, which collect-nas.py turns into checks:
 #   @@ <block name>
