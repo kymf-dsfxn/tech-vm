@@ -30,11 +30,36 @@ cannot be satisfied by `null`.
 
 The built-in defaults describe the standard shape: 1 processor with 4 cores
 (4 vCPU), 12 GB RAM, PVSCSI,
-one 32 GB core disk plus one 512 GB data disk, `vmxnet3` on `nat`, UEFI with
+one 64 GB core disk plus one 512 GB data disk, `vmxnet3` on `nat`, UEFI with
 Secure Boot off, and the host drives C:, X:, S: shared into the guest over
 HGFS (`HostSharedDrives`, below). The shipped `vm-definitions/*.json` files
 override parts of that shape; the definition file is the record of what a host
 actually gets.
+
+## Hosts and sizing
+
+Each VM runs on one Windows host, and each host runs only its own VM.
+`HostLabel` in each definition records the host. The script ignores the key;
+it is there so that the file says where the VM belongs. The host collector
+(`utils/assessment/windows`) confirms the mapping from the hosts' side.
+
+| VM | Host (`HostLabel`) | Host CPU | vCPUs | RAM |
+| --- | --- | --- | --- | --- |
+| `kymf-xd00-lde-0010` | DSPC (NYX), also the build host | AMD Ryzen 9 5900HS, 8 cores, 16 threads | 6 | 20 GB |
+| `kymf-xd00-lde-0020` | TBPC (WPF4LFQAY) | Intel Core i7-1370P, 6P + 8E, 20 threads | 8 | 20 GB |
+| `kymf-xd00-lde-0030` | QFPC (PF5PLPHCQF) | Intel Core Ultra 7 155H, 6P + 8E + 2LP, 22 threads | 8 | 20 GB |
+| `kymf-xd00-lde-debug` | DSPC (NYX), the canary | | 2 | 4 GB |
+
+Every host has 32 GB of RAM. 20 GB for the VM leaves 12 GB for Windows. On the
+hybrid hosts keep 8 vCPUs at most: about the number of P-core threads, less
+headroom, so that the guest does not depend on E-cores. The host checklist in
+`03.host-windows/README.md` keeps Windows from moving the VM onto E-cores.
+
+The core disk is 64 GB (since 2.6.0; 32 GB before). The disk is sparse, so the
+host pays only for what the guest uses; the target for a fresh image is under
+8 GB, a canary check. The
+data disk is 512 GB, also sparse. `VirtualSsd` (default true) marks both disks
+as SSDs, so the guest can send discards (`capability.encrypted-datadisk.md`).
 
 ## Processors and cores
 

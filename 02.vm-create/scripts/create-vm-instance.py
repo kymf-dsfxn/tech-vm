@@ -38,7 +38,7 @@ _SETTINGS = [
     ("ProcessorCount", "processor_count", "int", 1, False),
     ("CoresPerSocket", "cores_per_socket", "int", 4, False),
     ("MemoryMB", "memory_mb", "int", 12288, False),
-    ("CoreDiskSizeGB", "core_disk_size_gb", "int", 32, False),
+    ("CoreDiskSizeGB", "core_disk_size_gb", "int", 64, False),
     ("DataDiskCount", "data_disk_count", "int", 1, False),
     ("DataDiskSizeGB", "data_disk_size_gb", "int", 512, False),
     ("NetworkType", "network_type", "str", "nat", False),

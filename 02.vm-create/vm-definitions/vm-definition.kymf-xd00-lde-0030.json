@@ -1,10 +1,11 @@
 {
   "VmName": "kymf-xd00-lde-0030",
+  "HostLabel": "QFPC (PF5PLPHCQF)",
   "VmRootPath": "C:\\local-data\\k-vm",
   "ProcessorCount": 1,
   "CoresPerSocket": 8,
   "MemoryMB": 20480,
-  "CoreDiskSizeGB": 32,
+  "CoreDiskSizeGB": 64,
   "DataDiskCount": 1,
   "DataDiskSizeGB": 512,
   "NetworkType": "nat",
@@ -22,5 +23,6 @@
   "VdiskManagerPath": null,
   "EnableSecureBoot": false,
   "DisableSideChannelMitigations": true,
+  "VirtualSsd": true,
   "HostSharedDrives": "C:rw,X:rw,S:rw"
 }

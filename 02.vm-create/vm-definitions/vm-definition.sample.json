@@ -1,5 +1,6 @@
 {
   "VmName": "kymf-xd00-lde-0010",
+  "HostLabel": "DSPC (NYX)",
   "VmRootPath": "C:\\local-data\\k-vm",
   "IsoPath": null,
   "IsoDir": null,
@@ -7,7 +8,7 @@
   "ProcessorCount": 1,
   "CoresPerSocket": 4,
   "MemoryMB": 12288,
-  "CoreDiskSizeGB": 32,
+  "CoreDiskSizeGB": 64,
   "DataDiskCount": 1,
   "DataDiskSizeGB": 512,
   "DataDiskSourcePath": null,

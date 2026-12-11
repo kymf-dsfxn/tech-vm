@@ -1,12 +1,13 @@
 {
   "VmName": "kymf-xd00-lde-debug",
+  "HostLabel": "DSPC (NYX), the canary",
   "VmRootPath": "C:\\local-data\\k-vm",
   "ProcessorCount": 1,
   "CoresPerSocket": 2,
   "MemoryMB": 4096,
-  "CoreDiskSizeGB": 32,
+  "CoreDiskSizeGB": 64,
   "DataDiskCount": 1,
-  "DataDiskSizeGB": 64,
+  "DataDiskSizeGB": 128,
   "NetworkType": "nat",
   "NetworkName": null,
   "GuestOs": "ubuntu-64",
@@ -22,5 +23,6 @@
   "VdiskManagerPath": null,
   "EnableSecureBoot": false,
   "DisableSideChannelMitigations": true,
+  "VirtualSsd": true,
   "HostSharedDrives": "C:rw,X:rw,S:rw"
 }
