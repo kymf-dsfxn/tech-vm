@@ -103,25 +103,32 @@ def shells():
 class FakeNas:
     """A NAS tree under a temporary directory, with the stub commands."""
 
-    def __init__(self, base, key_readable=True, with_docker=True):
+    def __init__(self, base, key_readable=True, with_docker=True, config_mode=0o664):
         b = Path(base)
         self.data = b / "ZFS23_DATA" / "data-sync" / "share"
         self.device = b / "ZFS20_DATA" / "device-sync" / "share"
         self.config = b / "ZFS22_DATA" / "Container" / "syncthing" / "config"
-        for d in (self.data / "00.kymf" / ".@__thumb", self.data / "10.dev", self.data / ".stversions" / "old",
-                  self.device / "common", self.config):
+        for d in (self.data / "00.kymf" / ".@__thumb", self.data / "10.dev",
+                  self.data / ".stversions" / "old" / ".@__thumb", self.device / "common" / "open", self.config):
             d.mkdir(parents=True)
         (self.data / ".stignore").write_text("#include .stglobalignore\n")
         (self.data / ".stglobalignore").write_text("(?d).@__thumb\n")
         os.chmod(self.data / "00.kymf", 0o777)
         os.chmod(self.data / ".stversions" / "old", 0o777)
+        os.chmod(self.data / ".stignore", 0o777)
+        os.chmod(self.device / "common" / "open", 0o777)
         snaps = self.data.parent / "@Recently-Snapshot"
         snaps.mkdir()
         today = dt.datetime.now(dt.UTC)
         for days in (0, 1, 20):
             t = today - dt.timedelta(days=days, hours=1)
-            (snaps / f"GMT+01_{t:%Y-%m-%d_%H%M}").mkdir()
+            # QTS names a snapshot by local time and zone.
+            (snaps / f"GMT+01_{t + dt.timedelta(hours=1):%Y-%m-%d_%H%M}").mkdir()
+        (snaps / "desktop.ini").write_text("")
         (self.config / "config.xml").write_text(CONFIG)
+        (self.config / "key.pem").write_text("not a key\n")
+        os.chmod(self.config / "config.xml", config_mode)
+        os.chmod(self.config / "key.pem", 0o600)
         if not key_readable:
             os.chmod(self.config / "config.xml", 0o000)
         self.bin = b / "bin"
@@ -161,8 +168,18 @@ class Parse(unittest.TestCase):
         self.assertEqual(cn.root_label("/share/ZFS20_DATA/device-sync/share/common"), "device-sync/common")
 
     def test_snapshot_times(self):
-        times = cn.snapshot_times(["GMT+01_2026-12-11_0000", "GMT+01_2026-11-20_1200", "manual"])
-        self.assertEqual([t.day for t in times], [11, 20])
+        times = cn.snapshot_times(["GMT+01_2026-12-11_0000", "GMT-05_2026-11-20_1200",
+                                   "GMT+05:30_2026-11-20_1200", "2026-11-20_1200", "manual"])
+        self.assertEqual([t.strftime("%m-%d %H:%M") for t in times],
+                         ["12-10 23:00", "11-20 17:00", "11-20 06:30", "11-20 12:00"])
+
+    def test_ls_entries(self):
+        out = ("total 3\ndrwxrwxrwx 2 1000 100 5 Dec 11 10:52 .\n"
+               "-rwxrwxrwx 1 1000 100 21751 Dec 11 10:52 config.xml\n"
+               "-rw------- 1 1000 100 288 Aug 21 09:40 key.pem\n"
+               "drwxr-xr-x 2 1000 100 3 Aug 21 09:40 index v2\n")
+        self.assertEqual(cn.ls_entries(out), [("config.xml", "-rwxrwxrwx"), ("key.pem", "-rw-------"),
+                                             ("index v2", "drwxr-xr-x")])
 
 
 class Script(unittest.TestCase):
@@ -231,7 +248,15 @@ class Script(unittest.TestCase):
         # 00.kymf only: the 0777 directory under .stversions is left out.
         self.assertEqual(st["share-root/data-sync world-writable-dirs"]["value"], "1")
         self.assertEqual(st["share-root/device-sync/common .stignore"]["status"], "info")
+        # The fixture's device-sync folder keeps permissions, so its 0777 directory counts.
+        self.assertEqual(st["share-root/device-sync/common world-writable-dirs"]["status"], "warn")
+        self.assertEqual(st["share-root/data-sync world-writable files"]["value"], [".stignore"])
+        self.assertEqual(st["hub/config folder modes"]["status"], "warn")
+        self.assertIn("config.xml", st["hub/config folder modes"]["value"])
+        self.assertNotIn("key.pem", st["hub/config folder modes"]["value"])
+        self.assertTrue(st["snapshots/data-sync list"]["value"].startswith("3 snapshots; other entries: desktop.ini"))
         self.assertEqual(st["snapshots/data-sync newest"]["status"], "ok")
+        self.assertIn(", 1 h old", st["snapshots/data-sync newest"]["value"])
         self.assertEqual(st["snapshots/data-sync retention"]["status"], "ok")
         self.assertEqual(st["snapshots/device-sync"]["status"], "not-readable")
         # No getcfg here: the version reads not-readable, never the error text.
@@ -251,6 +276,24 @@ class Script(unittest.TestCase):
         self.assertEqual(st["hub/rest"]["status"], "not-readable")
         self.assertEqual(st["container/inspect"]["status"], "not-readable")
         self.assertEqual(st["container/rest health"]["status"], "ok")
+
+    def test_config_folder_closed(self):
+        nas = FakeNas(self.base, config_mode=0o600)
+        _, out, _ = nas.run(["sh", "-s"])
+        b, _, _ = self.bundle(out)
+        st = {f"{i['section']}/{i['check']}": i for i in b.items}
+        self.assertEqual(st["hub/config folder modes"]["status"], "ok")
+
+    def test_mode_faults_local_when_the_folder_ignores_permissions(self):
+        nas = FakeNas(self.base)
+        _, out, _ = nas.run(["sh", "-s"])
+        old = "path=/device-sync/common\ttype=sendreceive\tignorePerms=false"
+        self.assertIn(old, out)
+        b, _, _ = self.bundle(out.replace(old, old.replace("false", "true")))
+        st = {f"{i['section']}/{i['check']}": i for i in b.items}
+        item = st["share-root/device-sync/common world-writable-dirs"]
+        self.assertEqual((item["status"], item["value"]), ("info", "1"))
+        self.assertIn("local only", item["note"])
 
     def test_script_is_the_whole_stdin(self):
         # A command inside main that read stdin would eat the script's tail:

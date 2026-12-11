@@ -10,7 +10,7 @@ recipe.
 | --- | --- | --- |
 | `guest/collect-guest.py` | each Ubuntu guest, as the named user | build identity, OS disk use, packages, installed and home files against the master, shell environment, data disk and node-local state, podman, Syncthing (REST, read-only), SSH, toolchain, Samba |
 | `windows/Collect-Host.ps1` | each Windows laptop | CPU core classes, power and virtualisation settings, free space, VMware Workstation and `vmnet8`, the VM inventory with real and nominal disk sizes, ISOs, the SSH setup and agent use |
-| `nas/collect-nas.py` | a guest, against the NAS over ssh | QTS version, volume free space, snapshots and their age, the hub container, the hub folder roots (ignore files, `.@__thumb`, world-writable directories, size), and the hub's REST view: version, connections, folder state, completion for each device |
+| `nas/collect-nas.py` | a guest, against the NAS over ssh | QTS version, volume free space, snapshots and their age, the hub container, the hub folder roots (ignore files, `.@__thumb`, world-writable entries, size), the modes of the hub's config folder, and the hub's REST view: version, connections, folder state, completion for each device |
 
 `guest/share_scan.py` is the permission-model scan of the share. `collect-guest.py --share`
 runs it. Its first five checks are those of `sync-node normalise`, with the same rules.
@@ -48,7 +48,7 @@ compared with the list after it.
 | --- | --- |
 | `guest/collect-guest.py` | 1.2.0 (with `guest/share_scan.py`) |
 | `windows/Collect-Host.ps1` | 1.1.0 |
-| `nas/collect-nas.py` | 1.0.1 (one hash over it and `collect-nas.sh`) |
+| `nas/collect-nas.py` | 1.1.0 (one hash over it and `collect-nas.sh`) |
 | `manifest/share-manifest.py` | 1.0.0 (`--version`, and line 1 of each manifest) |
 
 A copy that prints an older version, or the same version with a different

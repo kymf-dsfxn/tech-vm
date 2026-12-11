@@ -97,8 +97,9 @@ network={{.HostConfig.NetworkMode}}
     return "$rc"
 }
 
+# .@__thumb directories, the versioner's tree left out: Syncthing never sends it.
 thumbs() {
-    find "$1" -type d -name '.@__thumb' 2>&1 | count_paths
+    find "$1" -path "$1/.stversions" -prune -o -type d -name '.@__thumb' -print 2>&1 | count_paths
 }
 
 # Directories with o+w, the versioner's tree left out (G-45).
@@ -167,7 +168,8 @@ main() {
         run "du $root" du -sk "$root" "$root/.stversions"
     done
 
-    run config-file ls -ln "$CONFIG_DIR/config.xml"
+    # Names and modes only: the folder holds the API key and the device key.
+    run config-dir ls -ln "$CONFIG_DIR"
     cfg=$(hub_config 2>&1)
     rc=$?
     block hub-config

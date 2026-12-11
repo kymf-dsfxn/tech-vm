@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath
 
 # Bump on every change to this file or collect-nas.sh: patch for a fix, minor
 # for a new check, major with SCHEMA.
-COLLECTOR_VERSION = "1.0.1"
+COLLECTOR_VERSION = "1.1.0"
 SCHEMA = "tech-vm.assessment.nas/1"
 
 HERE = Path(__file__).resolve()
@@ -106,20 +106,56 @@ def _counts(out):
     return (int(count.group(1)) if count else None, int(errors.group(1)) if errors else 0, paths)
 
 
-_SNAP_TIME = re.compile(r"(20\d\d)[-_.]?(\d\d)[-_.]?(\d\d)[-_.T ]?(\d\d)[-_.:]?(\d\d)")
+# QTS names a snapshot by its local time and zone: GMT+01_2026-12-11_1400.
+_SNAP_TIME = re.compile(r"(?:GMT([+-]\d{1,2}):?(\d\d)?_)?"
+                        r"(20\d\d)[-_.]?(\d\d)[-_.]?(\d\d)[-_.T ]?(\d\d)[-_.:]?(\d\d)")
 
 
 def snapshot_times(names):
-    """Timestamps parsed from QTS snapshot names, in name order."""
+    """UTC timestamps parsed from QTS snapshot names, in name order."""
     times = []
     for n in names:
         m = _SNAP_TIME.search(n)
-        if m:
-            try:
-                times.append(dt.datetime(*map(int, m.groups()), tzinfo=dt.UTC))
-            except ValueError:
-                pass
+        if not m:
+            continue
+        hours, minutes, *parts = m.groups()
+        try:
+            t = dt.datetime(*map(int, parts), tzinfo=dt.UTC)
+        except ValueError:
+            continue
+        if hours:
+            sign = -1 if hours.startswith("-") else 1
+            t -= dt.timedelta(hours=int(hours), minutes=sign * int(minutes or 0))
+        times.append(t)
     return times
+
+
+def hub_config(blocks):
+    """(folders {id: attrs}, members [(folder, device)], names {device: name})
+    from the hub-config block, or None when it could not be read."""
+    cfg = blocks.get("hub-config")
+    if not cfg or cfg["rc"] != 0:
+        return None
+    folders, members, names = {}, [], {}
+    for line in cfg["out"].splitlines():
+        f = line.split("\t")
+        if f[0] == "folder" and len(f) >= 6:
+            folders[f[1]] = {k: v for k, _, v in (x.partition("=") for x in f[2:])}
+        elif f[0] == "member" and len(f) >= 3:
+            members.append((f[1], f[2]))
+        elif f[0] == "device" and len(f) >= 3:
+            names[f[1]] = f[2].partition("=")[2]
+    return folders, members, names
+
+
+def ls_entries(ls_out):
+    """[(name, mode string)] from ls -l output, without . and .."""
+    found = []
+    for line in ls_out.splitlines():
+        f = line.split(None, 8)
+        if len(f) == 9 and len(f[0]) >= 10 and f[8] not in (".", ".."):
+            found.append((f[8], f[0]))
+    return found
 
 
 def guest_syncthing_version(runner):
@@ -168,9 +204,12 @@ def assess(b, blocks, guest_version=None):
         if block["rc"] != 0:
             b.add(sec, label, "not-readable", _short(block), "G-42")
             continue
-        names = [l for l in block["out"].splitlines() if l.strip()]
+        entries = [l for l in block["out"].splitlines() if l.strip()]
+        names = [l for l in entries if _SNAP_TIME.search(l)]
+        others = [l for l in entries if l not in names]
         times = sorted(snapshot_times(names))
-        b.add(sec, f"{label} list", "info", f"{len(names)} snapshots",
+        b.add(sec, f"{label} list", "info",
+              f"{len(names)} snapshots" + (f"; other entries: {', '.join(others)}" if others else ""),
               b.raw(f"snapshots-{label.replace('/', '_')}.txt", block["out"]))
         if not times:
             b.add(sec, f"{label} newest", "warn" if not names else "info",
@@ -214,12 +253,20 @@ def assess(b, blocks, guest_version=None):
           health or _short(blocks.get("health")))
 
     sec = "share-root"
+    hub = hub_config(blocks)
+    folders, members, names = hub if hub else ({}, [], {})
     roots = [n[len("listing "):] for n in blocks if n.startswith("listing ")]
     for root in roots:
         label = root_label(root)
         data_root = "/" not in label
-        b.add(sec, f"{label} listing", "info", root,
-              b.raw(f"listing-{label.replace('/', '_')}.txt", blocks[f"listing {root}"]["out"]))
+        # A folder that ignores permissions never sends its modes: a mode
+        # fault there stays on the NAS.
+        ignores = any(f.get("path") == "/" + label and f.get("ignorePerms") == "true" for f in folders.values())
+        listing = blocks[f"listing {root}"]["out"]
+        b.add(sec, f"{label} listing", "info", root, b.raw(f"listing-{label.replace('/', '_')}.txt", listing))
+        writable = [n for n, m in ls_entries(listing) if m[0] == "-" and m[8] == "w"]
+        if writable:
+            b.add(sec, f"{label} world-writable files", "info" if ignores else "warn", writable, "G-45")
         ign = blocks.get(f"stignore {root}")
         if ign and ign["rc"] == 0:
             has = any(l.strip() == GLOBAL_INCLUDE for l in ign["out"].splitlines())
@@ -241,7 +288,10 @@ def assess(b, blocks, guest_version=None):
                 b.add(sec, f"{label} {check}", "not-readable", _short(block), note)
                 continue
             raw = b.raw(f"{check}-{label.replace('/', '_')}.txt", "\n".join(paths)) if paths else None
-            b.add(sec, f"{label} {check}", "ok" if count == 0 and not errors else "warn",
+            status = "ok" if count == 0 and not errors else "warn"
+            if status == "warn" and check == "world-writable-dirs" and ignores and not errors:
+                status, note = "info", note + ": local only, the folder ignores permissions"
+            b.add(sec, f"{label} {check}", status,
                   f"{count}" + (f", {errors} unreadable directories" if errors else ""),
                   f"{note}" + (f"; examples {raw}" if raw else ""))
         du = blocks.get(f"du {root}")
@@ -251,21 +301,18 @@ def assess(b, blocks, guest_version=None):
                   + (f", .stversions {cg.gib(int(sizes[1]) * 1024)}" if len(sizes) > 1 else ""))
 
     sec = "hub"
-    b.add(sec, "config.xml", "info" if blocks.get("config-file", {}).get("rc") == 0 else "not-readable",
-          _short(blocks.get("config-file")))
-    cfg = blocks.get("hub-config")
-    folders, members, names = {}, [], {}
-    if cfg and cfg["rc"] == 0:
-        for line in cfg["out"].splitlines():
-            f = line.split("\t")
-            if f[0] == "folder" and len(f) >= 6:
-                folders[f[1]] = {k: v for k, _, v in (x.partition("=") for x in f[2:])}
-            elif f[0] == "member" and len(f) >= 3:
-                members.append((f[1], f[2]))
-            elif f[0] == "device" and len(f) >= 3:
-                names[f[1]] = f[2].partition("=")[2]
+    cdir = blocks.get("config-dir")
+    if cdir and cdir["rc"] == 0:
+        # Files: any world bit. Directories: o+w only, o+rx is the norm.
+        exposed = [n for n, m in ls_entries(cdir["out"])
+                   if (m[0] == "-" and (m[7] == "r" or m[8] == "w")) or (m[0] == "d" and m[8] == "w")]
+        b.add(sec, "config folder modes", "warn" if exposed else "ok",
+              f"world access: {', '.join(exposed)}" if exposed else "no world access",
+              "holds the API key, the GUI password hash and the device key")
     else:
-        b.add(sec, "folders", "not-readable", _short(cfg))
+        b.add(sec, "config folder modes", "not-readable", _short(cdir))
+    if hub is None:
+        b.add(sec, "folders", "not-readable", _short(blocks.get("hub-config")))
     for fid, fol in folders.items():
         # data-sync syncs to Linux nodes and keeps permissions. device-sync
         # syncs to Windows nodes only and ignores them (baseline, G-45).
