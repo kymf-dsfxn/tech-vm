@@ -39,7 +39,13 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+# Bump on every change: patch for a fix, minor for a new check, major with Schema.
+$CollectorVersion = '1.1.0'
 $Schema = 'tech-vm.assessment.windows-host/1'
+# The master copy in the share, through the VM's Samba share on S:.
+$MasterCopy = 'S:\10.dev\10.repos\gh-dsfxn\tech-vm\utils\assessment\windows\Collect-Host.ps1'
+$SelfSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $PSCommandPath).Hash.ToLower().Substring(0, 12)
+$CollectorId = "Collect-Host $CollectorVersion (sha256 $SelfSha)"
 $Statuses = @('ok', 'differs', 'missing', 'not-readable', 'warn', 'info', 'error')
 $GuestIps = @('10.66.81.101', '10.66.82.102', '10.66.83.103')
 $SshAliases = @('github-dsfxn', 'github-qf', 'github-tb', 'ssh.cosng.net', 'cosng-tunnel',
@@ -168,7 +174,25 @@ public static class TechVmCpuSets {
 }
 '@
 
+Write-Host "==> $CollectorId"
 Write-Host "==> Collecting into $Out"
+
+Invoke-Section 'collector' {
+    Add-Finding 'collector' 'version' 'info' $CollectorId $PSCommandPath
+    # A copy on C: goes stale when the share copy changes. Compare when S: is up.
+    if ((Test-Path -LiteralPath $MasterCopy) -and ((Resolve-Path -LiteralPath $MasterCopy).Path -ne $PSCommandPath)) {
+        $masterSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $MasterCopy).Hash.ToLower().Substring(0, 12)
+        if ($masterSha -eq $SelfSha) {
+            Add-Finding 'collector' 'master copy' 'ok' "same as $MasterCopy"
+        } else {
+            $mv = (Select-String -LiteralPath $MasterCopy -Pattern "^\`$CollectorVersion = '([^']+)'" | Select-Object -First 1).Matches.Groups[1].Value
+            Add-Finding 'collector' 'master copy' 'warn' "this copy differs from the share copy (version $mv, sha256 $masterSha)" 'copy the share copy over this one and run again'
+            Write-Warning "this copy differs from $MasterCopy (version $mv). Copy it over and run again."
+        }
+    } else {
+        Add-Finding 'collector' 'master copy' 'info' 'S: is absent or this is the share copy: compare the version line with the README'
+    }
+}
 
 Invoke-Section 'machine' {
     $os = Get-CimInstance Win32_OperatingSystem
@@ -215,11 +239,22 @@ Invoke-Section 'disks' {
         Add-Finding 'disks' $d.DeviceID $status ('{0}, {1} free of {2}{3}' -f $type, (Format-GiB $d.FreeSpace),
             (Format-GiB $d.Size), $(if ($d.ProviderName) { ", $($d.ProviderName)" } else { '' })) 'G-33'
     }
-    if ($IsAdmin -and (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) {
-        foreach ($v in Get-BitLockerVolume) {
-            Add-Finding 'disks' "bitlocker $($v.MountPoint)" 'info' ('{0}, {1}' -f $v.ProtectionStatus, $v.VolumeStatus)
+    if (-not $IsAdmin) {
+        Add-Finding 'disks' 'bitlocker' 'not-readable' 'needs an elevated run'
+    } elseif (-not (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) {
+        Add-Finding 'disks' 'bitlocker' 'info' 'the BitLocker module is not installed'
+    } else {
+        # -ErrorAction Stop turns the module's own CIM errors into one catchable
+        # error, so that nothing reaches the console. Windows editions without
+        # the BitLocker WMI provider fail here with "Invalid class".
+        try {
+            foreach ($v in @(Get-BitLockerVolume -ErrorAction Stop)) {
+                Add-Finding 'disks' "bitlocker $($v.MountPoint)" 'info' ('{0}, {1}' -f $v.ProtectionStatus, $v.VolumeStatus)
+            }
+        } catch {
+            Add-Finding 'disks' 'bitlocker' 'info' ('not available: ' + ($_.Exception.Message -split "`r?`n")[0])
         }
-    } else { Add-Finding 'disks' 'bitlocker' 'not-readable' 'needs an elevated run' }
+    }
 }
 
 $VmwareDir = $null
@@ -266,7 +301,12 @@ Invoke-Section 'vmware' {
 function Get-VmdkNominal([string]$Path) {
     # Sum of the extent sizes in the descriptor: embedded at the start of a
     # monolithicSparse file, or the whole file for a split or flat descriptor.
-    $fs = [IO.File]::OpenRead($Path)
+    # A running VM holds the file open for writing: share read and write so the
+    # open does not collide with that, and return $null if VMware still refuses.
+    try {
+        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+            [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    } catch { return $null }
     try {
         $buf = New-Object byte[] 65536
         $n = $fs.Read($buf, 0, $buf.Length)
@@ -281,7 +321,9 @@ Invoke-Section 'vms' {
     if (-not (Test-Path $VmRoot)) { Add-Finding 'vms' 'vm-root' 'missing' $VmRoot; return }
     foreach ($dir in Get-ChildItem -Path $VmRoot -Directory | Where-Object { $_.Name -notmatch '^_|^isos$' }) {
         $leftover = $dir.Name -match '\.(old|failed)$'
-        foreach ($vmx in Get-ChildItem -Path $dir.FullName -Filter *.vmx -File) {
+        # -Filter *.vmx also matches .vmxf on Windows (8.3 name matching), so
+        # test the extension exactly.
+        foreach ($vmx in Get-ChildItem -Path $dir.FullName -Filter *.vmx -File | Where-Object { $_.Extension -eq '.vmx' }) {
             $kv = @{}
             foreach ($line in Get-Content $vmx.FullName) {
                 if ($line -match '^\s*([\w\.:]+)\s*=\s*"(.*)"\s*$') { $kv[$Matches[1]] = $Matches[2] }
@@ -305,7 +347,10 @@ Invoke-Section 'vms' {
                 $real = (Get-ChildItem -Path (Split-Path $path) -Filter '*.vmdk' -File |
                         Where-Object { $_.Name -match $pattern } | Measure-Object Length -Sum).Sum
                 $nominal = Get-VmdkNominal $path
-                Add-Finding 'vms' "$name $k" 'info' ('{0}: {1} on disk, {2} nominal' -f $file, (Format-GiB $real), (Format-GiB $nominal)) 'G-35'
+                $nomText = if ($null -ne $nominal) { '{0} nominal' -f (Format-GiB $nominal) }
+                           elseif ($running) { 'nominal unknown (descriptor locked by the running VM)' }
+                           else { 'nominal unknown (descriptor unreadable)' }
+                Add-Finding 'vms' "$name $k" 'info' ('{0}: {1} on disk, {2}' -f $file, (Format-GiB $real), $nomText) 'G-35'
             }
             $snaps = @(Get-ChildItem -Path $dir.FullName -Filter *.vmsn -File).Count
             Add-Finding 'vms' "$name snapshots" $(if ($snaps) { 'warn' } else { 'ok' }) $snaps
@@ -433,11 +478,21 @@ Invoke-Section 'tooling' {
     Add-Finding 'tooling' '02.vm-create copy' $(if (Test-Path $copy) { 'info' } else { 'missing' }) $copy
     $st = Get-Process syncthing -ErrorAction SilentlyContinue
     Add-Finding 'tooling' 'syncthing on windows' 'info' $(if ($st) { 'running' } else { 'not running' })
-    if ($IsAdmin -and (Get-Command Get-MpPreference -ErrorAction SilentlyContinue)) {
-        $ex = @((Get-MpPreference).ExclusionPath)
-        $covered = $ex | Where-Object { $_ -and $VmRoot.StartsWith($_.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase) }
-        Add-Finding 'tooling' 'defender exclusion for VmRoot' 'info' $(if ($covered) { 'yes' } else { 'no' })
-    } else { Add-Finding 'tooling' 'defender exclusion for VmRoot' 'not-readable' 'needs an elevated run' }
+    if (-not $IsAdmin) {
+        Add-Finding 'tooling' 'defender exclusion for VmRoot' 'not-readable' 'needs an elevated run'
+    } elseif (-not (Get-Command Get-MpPreference -ErrorAction SilentlyContinue)) {
+        Add-Finding 'tooling' 'defender exclusion for VmRoot' 'info' 'the Defender module is not installed'
+    } else {
+        # 0x800106ba means the Defender service is not running, which is normal
+        # when another antivirus product is active.
+        try {
+            $ex = @((Get-MpPreference -ErrorAction Stop).ExclusionPath)
+            $covered = $ex | Where-Object { $_ -and $VmRoot.StartsWith($_.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase) }
+            Add-Finding 'tooling' 'defender exclusion for VmRoot' 'info' $(if ($covered) { 'yes' } else { 'no' })
+        } catch {
+            Add-Finding 'tooling' 'defender exclusion for VmRoot' 'info' ('Defender not readable (another antivirus?): ' + ($_.Exception.Message -split "`r?`n")[0])
+        }
+    }
 }
 
 if ($Network) {
@@ -452,7 +507,7 @@ if ($Network) {
 
 # -- output --------------------------------------------------------------------------
 $meta = [ordered]@{
-    schema = $Schema; host = $HostName; collected_at = $Now.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    schema = $Schema; collector_version = $CollectorVersion; collector_sha256 = $SelfSha; host = $HostName; collected_at = $Now.ToString('yyyy-MM-ddTHH:mm:ssZ')
     collector = $PSCommandPath; options = [ordered]@{ network = [bool]$Network; elevated = $IsAdmin; vm_root = $VmRoot }
 }
 $doc = [ordered]@{}
@@ -467,7 +522,7 @@ function Format-Item($i) {
     return ('{0,12}  {1}/{2}: {3}{4}' -f $i.status, $i.section, $i.check, $v, $n)
 }
 $counts = $Statuses | ForEach-Object { $s = $_; $c = @($Items | Where-Object { $_.status -eq $s }).Count; if ($c) { "$s $c" } }
-$lines = @("Assessment bundle: $HostName $($meta.collected_at)", "Schema $Schema, elevated $IsAdmin, network $([bool]$Network)",
+$lines = @("Assessment bundle: $HostName $($meta.collected_at)", "Collector $CollectorId", "Schema $Schema, elevated $IsAdmin, network $([bool]$Network)",
     ('Counts: ' + ($counts -join ', ')), '', '== Needs attention')
 $lines += $Items | Where-Object { $order[$_.status] -le 4 } | Sort-Object { $order[$_.status] }, section | ForEach-Object { Format-Item $_ }
 $lines += @('', '== All checks')

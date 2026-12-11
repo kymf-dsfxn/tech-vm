@@ -26,6 +26,22 @@ recipe.
    `warn`, `info` or `error`. A note names the gap ID it relates to.
 5. The schema carries a version (`tech-vm.assessment.guest/1`,
    `tech-vm.assessment.windows-host/1`).
+6. Each collector carries its own version, and prints it with a short SHA-256
+   of its own file as the first console line and the second line of
+   `collect.txt`. Bump the version in every change to a collector: patch for
+   a fix, minor for a new check, major with the schema.
+
+## Current versions
+
+| Collector | Version |
+| --- | --- |
+| `guest/collect-guest.py` | 1.1.0 |
+| `windows/Collect-Host.ps1` | 1.1.0 |
+
+A copy that prints an older version, or the same version with a different
+hash, is stale. `Collect-Host.ps1` compares itself with the share copy on
+`S:` when that drive is up, and warns when they differ. Without `S:`, compare
+the first console line with this table.
 
 ## Running
 

@@ -37,10 +37,16 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# Bump on every change: patch for a fix, minor for a new check, major with SCHEMA.
+COLLECTOR_VERSION = "1.1.0"
 SCHEMA = "tech-vm.assessment.guest/1"
 STATUSES = ("ok", "differs", "missing", "not-readable", "warn", "info", "error")
 
 HERE = Path(__file__).resolve()
+# A short hash of this file: two copies with the same version and a different
+# hash means one of them is edited or stale.
+SELF_SHA = hashlib.sha256(HERE.read_bytes()).hexdigest()[:12]
+COLLECTOR_ID = f"collect-guest {COLLECTOR_VERSION} (sha256 {SELF_SHA})"
 REPO = HERE.parents[3]
 COMMON = REPO / "00.host-config" / "common"
 DEFAULT_OUT_BASE = Path("/srv/dsfxn/share/10.dev/01.work-data/wd.virtual-machines/assessments")
@@ -49,6 +55,8 @@ DATA_ROOT = Path("/srv/dsfxn")
 SHARE = DATA_ROOT / "share"
 SYNC_CONFIG = DATA_ROOT / ".platform" / "syncthing" / "config.xml"
 REPO_TREES = ("gh-dsfxn", "gh-qf", "gh-tb")
+# The mail domain each tree's identity-*.inc sets (capability.multi-company-build).
+IDENTITY_DOMAINS = {"gh-dsfxn": "disfixian.com", "gh-qf": "q-free.com", "gh-tb": "tieto.com"}
 REPOS_DIR = SHARE / "10.dev" / "10.repos"
 
 # The 12 libraries Playwright's Chromium lacked on 0020 (gap G-25).
@@ -854,12 +862,26 @@ def s_ssh(b, r, ctx):
             b.add(sec, f"git identity {tree}", "not-readable", "no repository found")
             continue
         _, out, _ = r.run(["git", "-C", str(repo), "config", "user.email"])
-        b.add(sec, f"git identity {tree}", "info" if out.strip() else "missing", out.strip(), repo.name)
+        email = out.strip()
+        want = IDENTITY_DOMAINS.get(tree)
+        if not email:
+            status = "missing"
+        elif want and not email.lower().endswith("@" + want):
+            status = "differs"
+        else:
+            status = "ok"
+        b.add(sec, f"git identity {tree}", status, email, f"{repo.name}, expect @{want}" if want else repo.name)
     tb = REPOS_DIR / "gh-tb"
     if tb.is_dir():
-        rc, out, err = r.login(f"cd {tb} && direnv exec {tb} printenv MAVEN_ARGS", timeout=60)
-        b.add(sec, "gh-tb MAVEN_ARGS", "ok" if "settings-tieto.xml" in out else "differs",
-              out.strip().splitlines()[-1] if out.strip() else err.strip()[-200:], "direnv")
+        if not shutil.which("direnv"):
+            b.add(sec, "gh-tb MAVEN_ARGS", "missing", "direnv is not installed", "direnv")
+        else:
+            rc, out, err = r.login(f"cd {tb} && direnv exec {tb} printenv MAVEN_ARGS", timeout=60)
+            # bash -i on a pipe prints job-control warnings: keep only the real error.
+            err_lines = [ln for ln in err.splitlines()
+                         if ln.strip() and "job control" not in ln and "terminal process group" not in ln]
+            b.add(sec, "gh-tb MAVEN_ARGS", "ok" if "settings-tieto.xml" in out else "differs",
+                  out.strip().splitlines()[-1] if out.strip() else "\n".join(err_lines)[-200:], "direnv")
     if ctx.get("network"):
         for alias in ("github-dsfxn", "github-qf", "github-tb"):
             rc, out, err = r.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias], timeout=30)
@@ -936,6 +958,7 @@ def write_summary(b, meta):
     order = {"warn": 0, "differs": 1, "missing": 2, "error": 3, "not-readable": 4, "ok": 5, "info": 6}
     counts = {s: sum(1 for i in b.items if i["status"] == s) for s in STATUSES}
     lines = [f"Assessment bundle: {meta['host']} {meta['collected_at']}",
+             f"Collector {COLLECTOR_ID}",
              f"Schema {SCHEMA}, master {meta['master']}, options {meta['options']}",
              "Counts: " + ", ".join(f"{k} {v}" for k, v in counts.items() if v), ""]
     lines.append("== Needs attention")
@@ -993,6 +1016,7 @@ def main(argv=None):
         b = Bundle(out)
         r = Runner(use_sudo=not args.no_sudo)
         ctx = {"network": args.network}
+        print(f"==> {COLLECTOR_ID}")
         print(f"==> Collecting {len(names)} section(s) into {out}")
         for name in names:
             print(f"    {name}", flush=True)
@@ -1003,7 +1027,8 @@ def main(argv=None):
         _, head, _ = r.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"])
         meta = {
             "schema": SCHEMA, "host": host, "collected_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "collector": str(HERE), "master": f"{head.strip()} recipe {ctx.get('master_version', '?')}",
+            "collector": str(HERE), "collector_version": COLLECTOR_VERSION, "collector_sha256": SELF_SHA,
+            "master": f"{head.strip()} recipe {ctx.get('master_version', '?')}",
             "options": {"network": args.network, "sections": names, "sudo": r.sudo_ok()},
         }
         (out / "collect.json").write_text(json.dumps({**meta, "items": b.items}, indent=1, default=str) + "\n",
