@@ -108,6 +108,79 @@ class ConfigTests(unittest.TestCase):
             pn.set_folder_type(CONFIG, FOLDER, "readonly")
 
 
+TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "..", "payload", "extra_cfg",
+                             "syncthing", "node-config.xml.template")
+with open(TEMPLATE_PATH, encoding="utf-8") as _handle:
+    SPEC = pn.template_versioning(_handle.read())
+WANT = ("simple", {"keep": "5", "cleanoutDays": "7"})
+
+STAGGERED = """        <versioning type="staggered">
+            <param key="maxAge" val="2592000"></param>
+            <cleanupIntervalS>3600</cleanupIntervalS>
+            <fsPath></fsPath>
+            <fsType>basic</fsType>
+        </versioning>
+"""
+# The old node's config, as a bundle carries it: staggered in the folder, and a
+# defaults folder on several lines with its own staggered versioning.
+OLD_CONFIG = (CONFIG
+              .replace("        <markerName>", STAGGERED + "        <markerName>")
+              .replace('        <folder id="" path="~" type="sendreceive"></folder>',
+                       '        <folder id="" path="~" type="sendreceive">\n'
+                       + STAGGERED.replace("        ", "            ")
+                       + "        </folder>"))
+
+
+class VersioningTests(unittest.TestCase):
+    """identity import copies the template's versioning (G-44, D16)."""
+
+    def entries(self, text):
+        root = pn.ET.fromstring(text)
+        folder = next(n for n in root.findall("./folder") if n.get("id") == FOLDER)
+        return pn.versioning_of(folder), pn.versioning_of(root.find("./defaults/folder"))
+
+    def test_template_is_the_design(self):
+        self.assertEqual((SPEC["type"], dict(SPEC["params"])), WANT)
+
+    def test_replaces_both_entries(self):
+        self.assertEqual(self.entries(OLD_CONFIG)[0][0], "staggered")
+        out, changes = pn.set_versioning(OLD_CONFIG, FOLDER, SPEC)
+        self.assertEqual(self.entries(out), (WANT, WANT))
+        self.assertEqual(len(changes), 2)
+        self.assertIn("staggered maxAge=2592000 -> simple cleanoutDays=7 keep=5", changes[0])
+
+    def test_only_versioning_changes(self):
+        out, _ = pn.set_versioning(OLD_CONFIG, FOLDER, SPEC)
+        self.assertEqual(pn._VERSIONING_RE.sub("", out), pn._VERSIONING_RE.sub("", OLD_CONFIG))
+
+    def test_adds_missing_elements(self):
+        # CONFIG has no versioning, and its defaults folder is on one line.
+        out, changes = pn.set_versioning(CONFIG, FOLDER, SPEC)
+        self.assertEqual(self.entries(out), (WANT, WANT))
+        self.assertEqual([c.split(":")[0] for c in changes],
+                         [f"folder {FOLDER}", "folder defaults"])
+
+    def test_second_run_changes_nothing(self):
+        once, _ = pn.set_versioning(OLD_CONFIG, FOLDER, SPEC)
+        twice, changes = pn.set_versioning(once, FOLDER, SPEC)
+        self.assertEqual((twice, changes), (once, []))
+
+    def test_combines_with_receiveonly(self):
+        text = pn.set_folder_type(OLD_CONFIG, FOLDER, "receiveonly")
+        out, _ = pn.set_versioning(text, FOLDER, SPEC)
+        self.assertIn('type="receiveonly" rescanIntervalS', out)
+        self.assertEqual(self.entries(out), (WANT, WANT))
+
+    def test_refuses(self):
+        with self.assertRaises(ValueError):
+            pn.set_versioning(OLD_CONFIG, "other", SPEC)
+        doubled = OLD_CONFIG.replace(STAGGERED, STAGGERED + STAGGERED, 1)
+        with self.assertRaises(ValueError):
+            pn.set_versioning(doubled, FOLDER, SPEC)
+        with self.assertRaises(ValueError):
+            pn.template_versioning("<configuration><folder id='x'></folder></configuration>")
+
+
 class IgnoreTests(unittest.TestCase):
     # The daemon's expansion of "(?d).@__thumb", as 0020 reports it.
     THUMB = ("(?d).@__thumb", "(?d)**/.@__thumb", "(?d).@__thumb/**", "(?d)**/.@__thumb/**")

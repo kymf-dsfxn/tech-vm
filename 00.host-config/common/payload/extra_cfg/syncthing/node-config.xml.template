@@ -58,9 +58,13 @@
 
         <minDiskFree unit="%">5</minDiskFree>
 
-        <!-- Versioning is the recovery net for the empty-folder mistake. Keep it. -->
-        <versioning type="staggered">
-            <param key="maxAge" val="2592000"></param>
+        <!-- Versioning is a short local net for a bad delete or overwrite that
+             arrives from a peer: the last 5 versions of a file, none older
+             than 7 days. Keep it. The backup is the hub's snapshots, not this
+             (vm-gaps-2 D16, G-44): a longer floor cost 7.8 GiB on one node. -->
+        <versioning type="simple">
+            <param key="cleanoutDays" val="7"></param>
+            <param key="keep" val="5"></param>
             <cleanupIntervalS>3600</cleanupIntervalS>
             <fsPath></fsPath>
             <fsType>basic</fsType>
@@ -220,8 +224,9 @@
             <filesystemType>basic</filesystemType>
             <markerName>.dsfxn-share-marker</markerName>
             <minDiskFree unit="%">5</minDiskFree>
-            <versioning type="staggered">
-                <param key="maxAge" val="2592000"></param>
+            <versioning type="simple">
+                <param key="cleanoutDays" val="7"></param>
+                <param key="keep" val="5"></param>
                 <cleanupIntervalS>3600</cleanupIntervalS>
             </versioning>
             <maxConflicts>10</maxConflicts>

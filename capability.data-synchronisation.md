@@ -103,9 +103,18 @@ The third rule generalises: **a silently ignored config element removes a guard
 without saying so.** Read the effective config back through the daemon after
 the first start of every node, as part of bring-up, not as a diagnostic.
 
-Versioning (staggered, 30-day floor, on every node) is the recovery net that
-turns a mistake with this invariant - or any bad delete, or ransomware on one
-laptop - into an inconvenience.
+Two layers turn a mistake with this invariant - or any bad delete, or
+ransomware on one laptop - into an inconvenience. Each node runs simple
+versioning: when a change from a peer deletes or replaces a file, the node
+keeps the old copy in `.stversions`, at most 5 versions of a file and none
+older than 7 days. That is the quick, local net. The backup is the hub's
+snapshots: 24 hourly, 7 daily, 4 weekly and 12 monthly. A longer floor on every node cost
+7.8 GiB on one guest and duplicated what the snapshots already hold (vm-gaps-2
+D16, G-44). Versioning catches only changes that arrive from a peer, so a
+delete made on a node itself is recovered from another node's `.stversions` or
+from a snapshot. The node template sets the versioning. A refresh keeps the
+old node's `config.xml`, so `sync-node identity import` copies the template's
+versioning into it.
 
 Recovery is not automatic. A folder already in error stays in error until a
 rescan or a service restart, even once the marker is back. The SMB share vetoes
@@ -723,8 +732,9 @@ must agree - change one and change the other.
 | Folder ID | `wqa6q-yhpjx` - must match the hub character for character; it cannot be changed after creation |
 | Hub public port | `22000` - the forward is deliberately untranslated (see Exposure for the translation option, not taken) |
 | Hub LAN address | `10.66.10.117` - no longer in any node config; it is the answer the OPNsense Unbound host override gives for `sync.disfix.net` inside the house (see Connectivity, Addresses) |
-| Guest 0010 device ID | `2Q7VKHZ-ZFOYBMQ-ZDZH3CM-3GKTV7B-X2FPPSK-BPFR2W4-K4I2CFE-2O5Q4AJ` |
+| Guest 0010 device ID | `RF23QED-KZ3HNUA-M5PQFQP-YVPZENC-3RN2B6O-IDM3WRQ-DKPC4NP-BOR5YAQ` |
+| Guest 0020 device ID | `PNTK45N-BEIOIWC-UFB6QO5-QSQTDZV-3V26GZD-JLWCNIZ-2DQAFUP-EDN3NQJ` |
 | Guest 0030 device ID | `ODE3I5W-DVMKNYJ-NK5EOYL-QXD3NWH-QNTSYDB-YM5PXL6-W6WM5GP-6CER3AY` |
 | Marker name | `.dsfxn-share-marker` |
-| Versioning | staggered, 30-day floor, every node |
+| Versioning | simple, 5 versions, 7-day cleanout, every node. Backup: the hub's snapshots |
 | Version line | 2.x everywhere; guests and hub pinned 2.1.3 |

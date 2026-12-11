@@ -1044,9 +1044,18 @@ def cmd_identity_import():
             + "\n".join(f"       - {r}" for r in reasons))
 
     try:
-        files["config.xml"] = pn.set_folder_type(config_text, folder, "receiveonly").encode("utf-8")
+        config_text = pn.set_folder_type(config_text, folder, "receiveonly")
     except ValueError as exc:
         die(f"cannot set the folder to receiveonly: {exc}")
+    # The bundle carries the old node's versioning; the template is the design
+    # (G-44, D16).
+    try:
+        with open(SYNC_TEMPLATE, encoding="utf-8") as handle:
+            spec = pn.template_versioning(handle.read())
+        config_text, versioning_changes = pn.set_versioning(config_text, folder, spec)
+    except (OSError, ValueError) as exc:
+        die(f"cannot set the versioning from {SYNC_TEMPLATE}: {exc}")
+    files["config.xml"] = config_text.encode("utf-8")
 
     ensure_node_state()
     for name in sorted(files):
@@ -1057,6 +1066,8 @@ def cmd_identity_import():
             "       Do not start the service. Examine the state directory")
     log(f"Identity imported: {here}")
     info(f"{len(files)} files in {SYNC_HOME}, owner {SYNC_USER}, mode 0600")
+    for change in versioning_changes:
+        info(f"Versioning from the template, {change}")
     info(f"Folder {folder} set to receiveonly. The service was not started.")
     info("Next: seed .stignore (procedure 03, step 3.5), then start the service")
     return 0

@@ -34,6 +34,8 @@ import subprocess
 import sys
 import tarfile
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import quoteattr
 
 PLATFORM_ENV_PATH = "/etc/platform.env"
 
@@ -436,6 +438,131 @@ def set_folder_type(config_text, folder, folder_type):
     if types != [folder_type]:
         raise ValueError("the changed config does not read back the new type")
     return text
+
+
+# -- Versioning, from the template (G-44, D16) ---------------------------------
+# The identity bundle carries the old node's config.xml, and with it the old
+# versioning. The template is the design, so import copies the template's
+# versioning into the share folder and the folder defaults.
+
+def versioning_of(node):
+    """(type, {param: value}) of a <folder> element's versioning, or None."""
+    v = node.find("versioning") if node is not None else None
+    if v is None:
+        return None
+    return v.get("type") or "", {p.get("key"): p.get("val") for p in v.findall("param")}
+
+
+def template_versioning(template_text):
+    """The versioning element of the template's share folder, as a dict with
+    type, params, cleanupIntervalS, fsPath and fsType. Raises ValueError when
+    the template has none."""
+    try:
+        root = ET.fromstring(template_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"the template does not parse: {exc}") from exc
+    v = root.find("./folder/versioning")
+    if v is None or not v.get("type"):
+        raise ValueError("the template's folder has no versioning type")
+    return {
+        "type": v.get("type"),
+        "params": [(p.get("key"), p.get("val")) for p in v.findall("param")],
+        "cleanupIntervalS": (v.findtext("cleanupIntervalS") or "3600").strip(),
+        "fsPath": (v.findtext("fsPath") or "").strip(),
+        "fsType": (v.findtext("fsType") or "basic").strip(),
+    }
+
+
+def _versioning_element(spec, indent, step="    "):
+    inner = indent + step
+    lines = [f"{indent}<versioning type={quoteattr(spec['type'])}>"]
+    lines += [f"{inner}<param key={quoteattr(k)} val={quoteattr(v)}></param>"
+              for k, v in spec["params"]]
+    lines += [f"{inner}<cleanupIntervalS>{xml_escape(spec['cleanupIntervalS'])}</cleanupIntervalS>",
+              f"{inner}<fsPath>{xml_escape(spec['fsPath'])}</fsPath>",
+              f"{inner}<fsType>{xml_escape(spec['fsType'])}</fsType>",
+              f"{indent}</versioning>"]
+    return "\n".join(lines)
+
+
+_VERSIONING_RE = re.compile(r"(?P<indent>[ \t]*)<versioning\b[^>]*?(?:/>|>.*?</versioning>)",
+                            re.DOTALL)
+
+
+def _replace_versioning(text, start, end, spec):
+    """Replace or add the versioning element inside text[start:end], the span
+    of one <folder> element. Raises ValueError on two versioning elements."""
+    span = text[start:end]
+    hits = list(_VERSIONING_RE.finditer(span))
+    if len(hits) > 1:
+        raise ValueError("a folder holds more than one versioning element")
+    if hits:
+        hit = hits[0]
+        new = _versioning_element(spec, hit.group("indent"))
+        span = span[:hit.start()] + new + span[hit.end():]
+    else:
+        close = span.rindex("</folder>")
+        line_start = span.rfind("\n", 0, close) + 1
+        before_close = span[line_start:close]
+        if before_close.strip():
+            # </folder> shares its line with other content: open a line.
+            base = re.match(r"[ \t]*", before_close).group(0)
+            new = _versioning_element(spec, base + "    ")
+            span = span[:close] + "\n" + new + "\n" + base + span[close:]
+        else:
+            new = _versioning_element(spec, before_close + "    ")
+            span = span[:line_start] + new + "\n" + span[line_start:]
+    return text[:start] + span + text[end:]
+
+
+def set_versioning(config_text, folder, spec):
+    """Config text with the template's versioning (spec, from
+    template_versioning) in the folder with this id and in the folder defaults.
+    Only those two elements change. Returns (text, changes): one line per entry
+    whose versioning differed. Raises ValueError when the folder is not there
+    exactly once or the result does not read back the spec."""
+    match = _folder_tag(config_text, folder)
+    if match is None:
+        raise ValueError(f"the config does not hold folder {folder} exactly once")
+    before = ET.fromstring(config_text)
+    want = (spec["type"], dict(spec["params"]))
+    entries = [(f"folder {folder}", next(n for n in before.findall("./folder")
+                                          if n.get("id") == folder)),
+               ("folder defaults", before.find("./defaults/folder"))]
+    changes = [f"{name}: {_describe(versioning_of(node))} -> {_describe(want)}"
+               for name, node in entries
+               if node is not None and versioning_of(node) != want]
+
+    text = config_text
+    # The defaults folder first: it comes later in the file, so the folder's
+    # offsets stay valid.
+    defaults = re.search(r"<defaults\b[^>]*>.*?</defaults>", text, re.DOTALL)
+    if defaults:
+        dstart = text.find("<folder", defaults.start(), defaults.end())
+        if dstart != -1:
+            dend = text.index("</folder>", dstart) + len("</folder>")
+            if defaults.start() < match.start():
+                raise ValueError("the folder defaults come before the folder")
+            text = _replace_versioning(text, dstart, dend, spec)
+    fend = text.index("</folder>", match.start()) + len("</folder>")
+    text = _replace_versioning(text, match.start(), fend, spec)
+
+    try:
+        after = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ValueError(f"the changed config does not parse: {exc}") from exc
+    nodes = [n for n in after.findall("./folder") if n.get("id") == folder]
+    nodes += [n for n in [after.find("./defaults/folder")] if n is not None]
+    if any(versioning_of(n) != want for n in nodes):
+        raise ValueError("the changed config does not read back the template versioning")
+    return text, changes
+
+
+def _describe(versioning):
+    if versioning is None:
+        return "none"
+    vtype, params = versioning
+    return vtype + "".join(f" {k}={v}" for k, v in sorted(params.items()))
 
 
 # -- Ignore patterns, as the daemon expands them -------------------------------

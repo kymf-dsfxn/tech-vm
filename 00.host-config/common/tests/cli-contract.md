@@ -112,6 +112,11 @@ and is ported verbatim; deviations are listed in the port's commit message.
   writes the files `0600 stsync:dsfxn`, sets the folder to `receiveonly`
   (only that attribute changes), and never starts the service. A device ID
   that differs after the write is an error.
+- `identity import` also copies the versioning of the image's template into
+  the folder and the folder defaults of the imported config, and prints each
+  entry it changed. Only those two elements change; a second run changes
+  nothing. A template without versioning, or a folder with two versioning
+  elements, stops the import before it writes anything.
 - `folder-type sendreceive` refuses unless the folder is idle, needs nothing
   and has no locally changed items; `--force` overrides. The type is changed
   through the REST API and read back.
