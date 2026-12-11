@@ -256,7 +256,7 @@ rsync -rlt <src> <share path>        # no -a: without -p, -o, -g it keeps the um
 ```
 
 In Python, `shutil.copytree(src, dst, copy_function=shutil.copy)` keeps the
-umask's modes. Container work output belongs in `/srv/dsfxn/work`, which does
+umask's modes. Container work output belongs in `/srv/dsfxn/work-data`, which does
 not replicate. A container that must write into the share runs with
 `--userns=keep-id`.
 

@@ -27,6 +27,13 @@ built to tolerate that.
 The passphrase is only ever typed at the `data-disk` prompts. Nothing persists
 it: no keyfile, no crypttab, no host-side escrow. Lose it and the data is gone.
 
+LUKS is opened with `--allow-discards` (decision D5). An observer of the vmdk
+learns which blocks are free, never what any block holds. In return,
+`fstrim.timer` (on by default in Ubuntu) can hand free blocks back to the
+sparse vmdk, and the vmdk can shrink in place instead of only by a rebuild.
+That works only where the virtual disk accepts discards: `lsblk -D` shows a
+`DISC-MAX` above `0B`. A pvscsi disk without `virtualSSD` shows `0B`.
+
 ## Never unlocked at boot
 
 Three installation choices enforce this, all made by `guest-install.sh`:
@@ -143,20 +150,23 @@ nothing else:
   graphroot (`~/.config/containers/storage.conf`, written by
   `guest-install.sh`). Node-local, not replicated: it sits beside `share/`,
   not inside it.
-- `/srv/dsfxn/work`, `0755 kymf:kymf` - the work area for container and build
+- `/srv/dsfxn/work-data`, `0755 kymf:kymf` - the work area for container and build
   output that must not replicate: test databases, migration work trees, test
   results with generated names. Node-local, like the graphroot. A container
   that writes here needs no `--userns=keep-id`, because nothing here
   replicates; a container that must write into the share does.
 
 `init` creates them on the provably new filesystem; `unlock` re-asserts them.
+The two node-local directories get mode `00755`, which also clears the setgid
+bit that the data root would hand down. `unlock` removes an empty
+`/srv/dsfxn/work`, the name before 2.6.0, and warns about one with content.
 
 Nothing else creates a directory beside `share/`. The data root is
 `2775 dsfxn:dsfxn`, so a directory a tool creates there itself inherits group
 `dsfxn` and the setgid bit. That broke rootless podman on one node: podman
 created its graphroot as `2700 kymf:dsfxn`, gid 500 has no mapping in the
 named user's user namespace, and every overlay mount failed. Put new
-node-local output under `work/`, or add the directory to `ensure_data_layout`
+node-local output under `work-data/`, or add the directory to `ensure_data_layout`
 in `data-disk` with explicit ownership.
 No consumer command may create the share: a command that can conjure an empty
 share is a command that can tell every peer the share was emptied. (There is

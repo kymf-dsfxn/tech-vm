@@ -166,7 +166,8 @@ class PlatformEnvTests(unittest.TestCase):
         self.assertEqual(d["luks_name"], "dsfxn_data")
         self.assertEqual(d["named_user"], "kymf")
         self.assertEqual(d["podman_storage"], "/srv/dsfxn/podman-storage")
-        self.assertEqual(d["work"], "/srv/dsfxn/work")
+        self.assertEqual(d["work"], "/srv/dsfxn/work-data")
+        self.assertEqual(d["work_old"], "/srv/dsfxn/work")
 
     def test_fallbacks_match_the_bash_consumers(self):
         path = self._write(

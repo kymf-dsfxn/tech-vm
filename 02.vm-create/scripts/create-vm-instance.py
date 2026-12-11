@@ -56,6 +56,7 @@ _SETTINGS = [
     ("VdiskManagerPath", "vdisk_manager_path", "str", None, False),
     ("EnableSecureBoot", "enable_secure_boot", "bool", False, False),
     ("DisableSideChannelMitigations", "disable_side_channel_mitigations", "bool", False, False),
+    ("VirtualSsd", "virtual_ssd", "bool", True, False),
     ("DataDiskSourcePath", "data_disk_source_path", "str", None, False),
     ("HostSharedDrives", "host_shared_drives", "str", "C:rw,X:rw,S:rw", False),
 ]
@@ -214,6 +215,7 @@ def _add_domain_arguments(parser):
     for flag_base, dest, help_on in [
         ("secure-boot", "enable_secure_boot", "Enable UEFI secure boot"),
         ("side-channel-mitigations", "disable_side_channel_mitigations", "Disable side-channel mitigations"),
+        ("virtual-ssd", "virtual_ssd", "Present the disks as SSDs, so the guest can send discards"),
     ]:
         group = parser.add_mutually_exclusive_group()
         if dest == "disable_side_channel_mitigations":
@@ -225,7 +227,9 @@ def _add_domain_arguments(parser):
             group.add_argument(f"--enable-{flag_base}", dest=dest,
                                action="store_true", default=None, help=help_on)
             group.add_argument(f"--disable-{flag_base}", dest=dest,
-                               action="store_false", default=None, help="Disable UEFI secure boot")
+                               action="store_false", default=None,
+                               help="Present the disks as plain disks" if dest == "virtual_ssd"
+                               else "Disable UEFI secure boot")
 
     parser.add_argument("--data-disk-source-path",
                         help="Attach an existing data disk .vmdk instead of creating a fresh one; "
@@ -635,6 +639,7 @@ def _cmd_run(args, settings, resolved_vm_root, config):
         "NetworkType": settings["NetworkType"],
         "NetworkName": settings["NetworkName"],
         "ScsiController": settings["ScsiController"],
+        "VirtualSsd": settings["VirtualSsd"],
         "Disks": disks,
         "IsoPath": resolved_iso,
         "HostSharedFolders": vmw.parse_host_shared_drives(settings["HostSharedDrives"] or ""),

@@ -28,7 +28,11 @@ and is ported verbatim; deviations are listed in the port's commit message.
 - MOTD consumes `status --brief` (one line, `data disk: ...`), followed by
   `sync-node status --brief`.
 - `init` and `unlock` create `share/` (`2775 dsfxn:dsfxn`), `.platform/`
-  (`0750 root:dsfxn`), `podman-storage/` and `work/` (both `0755 kymf:kymf`).
+  (`0750 root:dsfxn`), `podman-storage/` and `work-data/` (both `00755
+  kymf:kymf`, so no setgid). An empty `work/` (the 2.5.0 name) is removed; one
+  with content stays, with a warning. Nothing is moved.
+- `init` and `unlock` open LUKS with `--allow-discards`. A mapper that is
+  already open keeps its flags.
   They write `share/.stignore` (`#include .stglobalignore`) only when
   `.stglobalignore` exists and `.stignore` does not, and never rewrite it.
 - `unlock` then runs `~/bin/ssh-keys-sync` as the named user when it is

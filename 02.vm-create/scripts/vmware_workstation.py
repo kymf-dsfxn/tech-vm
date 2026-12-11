@@ -322,6 +322,10 @@ def build_vmx_content(definition: dict) -> str:
         lines.append(_vmx_line(f"scsi0:{index}.present", "TRUE"))
         lines.append(_vmx_line(f"scsi0:{index}.fileName", disk["FileName"]))
         lines.append(_vmx_line(f"scsi0:{index}.deviceType", "scsi-hardDisk"))
+        # The guest sees a non-rotational disk, which is the condition for it
+        # to send discards (D5, G-35). The canary proves the space comes back.
+        if definition.get("VirtualSsd"):
+            lines.append(_vmx_line(f"scsi0:{index}.virtualSSD", "1"))
 
     if definition.get("IsoPath"):
         lines.append(_vmx_line("sata0.present", "TRUE"))

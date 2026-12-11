@@ -26,5 +26,6 @@
   "VdiskManagerPath": null,
   "EnableSecureBoot": false,
   "DisableSideChannelMitigations": true,
+  "VirtualSsd": true,
   "HostSharedDrives": "C:rw,X:rw,S:rw"
 }

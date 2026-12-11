@@ -45,12 +45,23 @@ DATA_SHARE = _D["share"]
 DATA_STATE_DIR = _D["state_dir"]
 DATA_PODMAN_STORAGE = _D["podman_storage"]
 DATA_WORK = _D["work"]
+DATA_WORK_OLD = _D["work_old"]
 DATA_OWNER = _D["core_user"]
 DATA_GROUP = _D["core_user"]
 DATA_MODE = "2775"
 # Bare mountpoint mode while locked. Closed on purpose: writes there land on
 # the OS disk and shadow-read as a mass delete (the bare mountpoint invariant).
 DATA_MOUNT_LOCKED_MODE = "0500"
+# Node-local directories beside share/. Five digits, so the mode also clears
+# the setgid bit that the data root hands down (G-27). uutils install clears it
+# with four digits too; GNU install keeps it unless the mode says otherwise.
+NODE_LOCAL_MODE = "00755"
+
+# LUKS passes discards through (D5, G-35), so fstrim.timer can return free
+# blocks to a sparse vmdk. The cost: the host sees which blocks are free,
+# never their content. It reclaims space only where the virtual disk accepts
+# discards (lsblk -D shows DISC-MAX above 0B), which the canary proves.
+LUKS_OPEN_OPTIONS = ["--allow-discards"]
 
 NAMED_USER = _D["named_user"]
 
@@ -251,13 +262,32 @@ def ensure_data_layout():
     # Podman's graphroot: owned by the named user, not the platform core user,
     # since it is that user's own rootless podman storage, not shared state.
     run_or_exit(["install", "-d", "-o", NAMED_USER, "-g", NAMED_USER,
-                 "-m", "0755", DATA_PODMAN_STORAGE])
+                 "-m", NODE_LOCAL_MODE, DATA_PODMAN_STORAGE])
     # Container and build output that must not replicate: test databases,
     # migration work trees, long generated names. Node-local, like the
     # graphroot.
     run_or_exit(["install", "-d", "-o", NAMED_USER, "-g", NAMED_USER,
-                 "-m", "0755", DATA_WORK])
+                 "-m", NODE_LOCAL_MODE, DATA_WORK])
+    retire_old_work()
     ensure_ignore_include()
+
+
+# 2.5.0 created the work area as work/; the name is now work-data/ (D2). An
+# empty work/ goes. One with content stays, with a warning: moving it is the
+# operator's call, never a side effect of an unlock.
+def retire_old_work():
+    if os.path.islink(DATA_WORK_OLD) or not os.path.isdir(DATA_WORK_OLD):
+        return
+    try:
+        entries = os.listdir(DATA_WORK_OLD)
+    except OSError:
+        return
+    if entries:
+        warn(f"{DATA_WORK_OLD} holds {len(entries)} entries. The work area is now "
+             f"{DATA_WORK}.\n       Move the contents there, then remove {DATA_WORK_OLD}.")
+        return
+    os.rmdir(DATA_WORK_OLD)
+    info(f"Removed the empty {DATA_WORK_OLD}. The work area is {DATA_WORK}")
 
 
 # Syncthing never syncs .stignore itself, so each node needs its own, and the
@@ -494,7 +524,7 @@ def cmd_init():
     run_or_exit(["cryptsetup", "luksFormat", "--type", "luks2", DATA_PART])
 
     log(f"Open {DATA_PART} as {DATA_LUKS_NAME}")
-    run_or_exit(["cryptsetup", "open", DATA_PART, DATA_LUKS_NAME])
+    run_or_exit(["cryptsetup", "open", *LUKS_OPEN_OPTIONS, DATA_PART, DATA_LUKS_NAME])
 
     log(f"Create the filesystem on {DATA_MAPPER}")
     run_or_exit(["mkfs.ext4", "-F", "-L", DATA_LUKS_NAME, DATA_MAPPER])
@@ -549,7 +579,7 @@ def cmd_unlock():
         log(f"Open {DATA_PART} as {DATA_LUKS_NAME}")
         # stdin left inherited: cryptsetup reads a non-tty stdin's first line as
         # the passphrase, which is how a non-interactive caller unlocks.
-        run_or_exit(["cryptsetup", "open", DATA_PART, DATA_LUKS_NAME])
+        run_or_exit(["cryptsetup", "open", *LUKS_OPEN_OPTIONS, DATA_PART, DATA_LUKS_NAME])
 
     if is_mounted():
         info(f"{DATA_MOUNT} already mounted")

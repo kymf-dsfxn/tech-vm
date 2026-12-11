@@ -88,8 +88,10 @@ def derived(env):
         "share": env.get("PLATFORM_DATA_SHARE") or f"{data_root}/share",
         "state_dir": env.get("PLATFORM_DATA_STATE") or f"{data_root}/.platform",
         "podman_storage": f"{data_root}/podman-storage",
-        # Node-local container and build output, off Syncthing.
-        "work": f"{data_root}/work",
+        # Node-local container and build output, off Syncthing (D2, G-22).
+        "work": f"{data_root}/work-data",
+        # The 2.5.0 name. data-disk removes it when empty.
+        "work_old": f"{data_root}/work",
         "core_user": env["PLATFORM_CORE_USER"],
         "sync_user": env.get("PLATFORM_SYNC_USER") or "stsync",
         "named_user": env.get("PLATFORM_NAMED_USER") or "kymf",
