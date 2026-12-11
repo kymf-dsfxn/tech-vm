@@ -115,6 +115,10 @@ def find(roots, opts):
                 kind = kind_of(path, name, opts)
                 if kind:
                     yield path, kind
+                elif (path / "pyvenv.cfg").is_file():
+                    # A venv is one unit: removed whole with --venvs, else left
+                    # alone. Never clean the caches inside it piecemeal.
+                    continue
                 else:
                     keep.append(name)
             dirnames[:] = keep

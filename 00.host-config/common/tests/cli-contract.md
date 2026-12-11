@@ -77,6 +77,8 @@ and is ported verbatim; deviations are listed in the port's commit message.
 - Refuses a PATH outside the share or inside `.stversions` (exit 1 with a
   message). Never follows a symlink, never descends into `.git`,
   `.stversions` or `node_modules`, never descends into a chosen directory.
+  A venv (a directory with `pyvenv.cfg`) is one unit: removed whole with
+  `--venvs`, else never entered.
 - Keeps, and lists with the reason, a candidate that holds a tracked file,
   that git does not ignore, or that is outside a git work tree. The
   tracked-file check runs first.

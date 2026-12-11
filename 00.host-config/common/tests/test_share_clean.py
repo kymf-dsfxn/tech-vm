@@ -91,6 +91,13 @@ class ShareCleanTest(unittest.TestCase):
         self.assertTrue((self.repo / "pkg" / ".venv").exists(), "venvs are opt-in")
         self.assertTrue((self.repo / "pkg" / "dist").exists(), "dist is opt-in")
 
+    def test_venv_is_not_entered_without_venvs(self):
+        inner = self.repo / "pkg" / ".venv" / "lib" / "site-packages" / "__pycache__"
+        touch(inner / "x.pyc")
+        _, out = self.run_cli(str(self.share), "--apply")
+        self.assertTrue(inner.exists(), "caches inside a venv belong to the venv")
+        self.assertNotIn(".venv", out)
+
     def test_opt_in_kinds(self):
         self.run_cli(str(self.share), "--all", "--apply")
         self.assertFalse((self.repo / "pkg" / ".venv").exists())
