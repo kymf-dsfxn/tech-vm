@@ -29,12 +29,25 @@ The company CI already works this way. `gh-tb/parent-pom/.github/workflows/build
 | File | Source | Purpose |
 | --- | --- | --- |
 | `~/.m2/settings.xml` | `payload/extra_cfg/settings.xml`, 0644 | Neutral default. No mirror, so a build outside a company tree uses Maven Central and `~/.m2/repository` |
-| `~/.m2/settings-tieto.xml` | `payload/extra_cfg/settings-tieto.xml`, 0600 | Local repository `~/.m2/repo-tieto`. Mirrors everything to the Artifactory `maven-common` virtual repository |
-| `~/.m2/settings-qfree.xml` | `payload/extra_cfg/settings-qfree.xml`, 0600 | Local repository `~/.m2/repo-qfree`. Mirrors everything to the Q-Free Nexus |
-| `gh-tb/.envrc` | the share | `export MAVEN_ARGS="-s $HOME/.m2/settings-tieto.xml"` |
+| `~/.m2/settings-tieto.xml` | `payload/extra_cfg/settings-tieto.xml`, 0600 | Local repository `/srv/dsfxn/work-data/m2/repo-tieto`. Mirrors everything to the Artifactory `maven-common` virtual repository. The always-active profile `host-paths` sets `micos.c.work.root` to `/srv/dsfxn/work-data/micos-c-build` |
+| `~/.m2/settings-qfree.xml` | `payload/extra_cfg/settings-qfree.xml`, 0600 | Local repository `/srv/dsfxn/work-data/m2/repo-qfree`. Mirrors everything to the Q-Free Nexus |
+| `gh-tb/.envrc` | the share | `export MAVEN_ARGS="-s $HOME/.m2/settings-tieto.xml"`, and `MICOS_WORK_ROOT`, `MICOS_REPOS`, `MICOS_VENDOR` |
+| `01.work-data/wd.tb_build/.envrc`, `01.work-data/wd.pg_data_mig/.envrc` | the share | `source_env` of `gh-tb/.envrc`: Tieto work outside `gh-tb` whose scripts read the `MICOS_*` variables |
 | `gh-qf/.envrc` | the share | `export MAVEN_ARGS="-s $HOME/.m2/settings-qfree.xml"` |
 
 `guest-install.sh` installs the three settings files. The company files are 0600 because a deploy adds credentials to them. The `.envrc` files live in the share and replicate like any other file.
+
+The company local repositories and the MICOS C build root are in the node-local work area on the data disk (2.6.0, vm-gaps-2 D4 and G-23). They grow to several GB, and the OS disk is small. The builds read their sources from the share, so the data disk is unlocked whenever a company file is in use. The neutral default keeps `~/.m2/repository`: nothing large builds outside a company tree.
+
+## Shell paths and the work area
+
+`guest-install.sh` installs `payload/extra_cfg/platform-paths.sh` as `/etc/profile.d/platform-paths.sh`, and sources it from `/etc/bash.bashrc` too, so it applies to login shells and to every interactive bash. It is idempotent, because a login bash reads it twice:
+
+- `~/.local/bin` and `~/bin` go to the front of `PATH`, once each, when they exist. `uv tool`, `pipx` and the Claude CLI install into `~/.local/bin`, and the image creates it for the named user. The skeleton `~/.profile` no longer adds the two directories, because it added them a second time after `profile.d` (G-20).
+- `DSFXN_WORK` names the work area, `/srv/dsfxn/work-data`. `guest-install.sh` writes the data root into the file from the platform identity.
+- `UV_CACHE_DIR` and `PLAYWRIGHT_BROWSERS_PATH` point into `$DSFXN_WORK/cache/` when the work area is writable, that is when the disk is unlocked. Otherwise the tools keep their defaults under `~/.cache`. A shell started before unlock keeps the defaults until a new shell starts.
+
+The MICOS variables (`MICOS_WORK_ROOT`, `MICOS_REPOS`, `MICOS_VENDOR`) are Tieto context, so they live in `gh-tb/.envrc`, with `MICOS_WORK_ROOT` derived from `DSFXN_WORK` and a fallback for older images (G-24). An edit to a company `.envrc` is safe only on a node with the whitelist below. On a node without it, the edit blocks the file, `MAVEN_ARGS` included, until someone runs `direnv allow` there.
 
 ## direnv: hook and trust
 
@@ -46,13 +59,15 @@ command -v direnv >/dev/null 2>&1 && eval "$(direnv hook bash)"
 
 The hook is in `/etc/bash.bashrc` and not in `profile.d`, because `profile.d` runs for login shells only and the hook must run in every interactive shell.
 
-direnv runs an `.envrc` only after `direnv allow`, and keeps that allow record on each node, keyed on the file's path and content. In a replicated share that fails in a predictable way: an edit on one node revokes the allow on every other node until someone runs `direnv allow` there. So the home overlay ships `~/.config/direnv/direnv.toml` with a whitelist of the two exact paths:
+direnv runs an `.envrc` only after `direnv allow`, and keeps that allow record on each node, keyed on the file's path and content. In a replicated share that fails in a predictable way: an edit on one node revokes the allow on every other node until someone runs `direnv allow` there. So the home overlay ships `~/.config/direnv/direnv.toml` with a whitelist of exact paths:
 
 ```toml
 [whitelist]
 exact = [
   "/srv/dsfxn/share/10.dev/10.repos/gh-qf/.envrc",
   "/srv/dsfxn/share/10.dev/10.repos/gh-tb/.envrc",
+  "/srv/dsfxn/share/10.dev/01.work-data/wd.pg_data_mig/.envrc",
+  "/srv/dsfxn/share/10.dev/01.work-data/wd.tb_build/.envrc",
 ]
 ```
 

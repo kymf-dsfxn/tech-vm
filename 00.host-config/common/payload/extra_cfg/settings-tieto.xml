@@ -6,7 +6,10 @@
 <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
           xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 http://maven.apache.org/xsd/settings-1.2.0.xsd">
-  <localRepository>${user.home}/.m2/repo-tieto</localRepository>
+  <!-- The work area on the data disk (D4, G-23), not the small OS disk. The
+       builds read their sources from the share, so the disk is unlocked
+       whenever this file is in use. -->
+  <localRepository>/srv/dsfxn/work-data/m2/repo-tieto</localRepository>
 
   <mirrors>
     <mirror>
@@ -31,4 +34,19 @@
     </server>
   </servers>
   -->
+
+  <!-- Paths of this host. The C tools of micos-migration-project (dx_syb,
+       di_pg) write several GB per build, so their work root is in the work
+       area (D4, G-23). -->
+  <profiles>
+    <profile>
+      <id>host-paths</id>
+      <properties>
+        <micos.c.work.root>/srv/dsfxn/work-data/micos-c-build</micos.c.work.root>
+      </properties>
+    </profile>
+  </profiles>
+  <activeProfiles>
+    <activeProfile>host-paths</activeProfile>
+  </activeProfiles>
 </settings>

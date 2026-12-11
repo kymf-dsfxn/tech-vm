@@ -2,7 +2,8 @@
 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
           xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 http://maven.apache.org/xsd/settings-1.0.0.xsd">
-  <localRepository>${user.home}/.m2/repo-qfree</localRepository>
+  <!-- The work area on the data disk (D4, G-23), not the small OS disk. -->
+  <localRepository>/srv/dsfxn/work-data/m2/repo-qfree</localRepository>
 
  <mirrors>
 <mirror>

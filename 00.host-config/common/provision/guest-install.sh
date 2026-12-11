@@ -145,6 +145,30 @@ locale-gen en_US.UTF-8
 find /usr/share/i18n/locales -mindepth 1 -maxdepth 1 -type f \
     ! -name 'en_US' ! -name 'C' ! -name 'POSIX' -exec rm -f {} +
 
+# --- Skeleton ~/.profile ------------------------------------------------------
+# Ubuntu's skeleton .profile prepends ~/bin and ~/.local/bin without a guard,
+# after profile.d has already added them, so every login PATH holds them twice
+# (G-20). /etc/profile.d/platform-paths.sh adds them now. Keep only the
+# .bashrc include. Before useradd, so every new home gets this copy.
+log "Skeleton .profile without the PATH prepends"
+cat > /etc/skel/.profile <<'EOF'
+# ~/.profile: executed by the command interpreter for login shells.
+# This file is not read by bash(1), if ~/.bash_profile or ~/.bash_login
+# exists.
+#
+# tech-vm guest-install.sh: ~/bin and ~/.local/bin come from
+# /etc/profile.d/platform-paths.sh, once each. Add PATH entries there, not here.
+
+# if running bash
+if [ -n "$BASH_VERSION" ]; then
+    # include .bashrc if it exists
+    if [ -f "$HOME/.bashrc" ]; then
+        . "$HOME/.bashrc"
+    fi
+fi
+EOF
+chmod 0644 /etc/skel/.profile
+
 # --- Users -------------------------------------------------------------------
 log "Create platform users (namespace ${PLATFORM_NAMESPACE})"
 
@@ -261,13 +285,26 @@ else
     info "No home directory overlay in payload, skipping"
 fi
 
-# --- $HOME/bin on PATH --------------------------------------------------------
-# Generic for any user with a ~/bin (the overlay above puts one under
-# ${NAMED_USER}), not just this named user; profile.d covers login shells.
-log "Add \$HOME/bin to PATH for login shells"
-printf 'if [ -d "$HOME/bin" ]; then\n    PATH="$HOME/bin:$PATH"\nfi\n' \
-    > /etc/profile.d/home-bin.sh
-chmod 0644 /etc/profile.d/home-bin.sh
+# ~/.local/bin is where uv tool, pipx and the Claude CLI install. It exists
+# from the start, so platform-paths.sh puts it on PATH at the first login.
+install -d -o "${NAMED_USER}" -g "${NAMED_USER}" -m 0755 \
+    "/home/${NAMED_USER}/.local" "/home/${NAMED_USER}/.local/bin"
+
+# --- Shell paths: user bins, work area ----------------------------------------
+# One snippet for every user (G-20, G-21, D4): ~/.local/bin and ~/bin on PATH
+# once each, DSFXN_WORK, and the uv and Playwright caches in the work area when
+# it is writable. profile.d covers login shells; /etc/bash.bashrc covers the
+# interactive shells that are not login shells. Replaces home-bin.sh (2.5.0).
+log "Install shell paths snippet (PATH, DSFXN_WORK, caches)"
+sed "s|@DATA_ROOT@|${PLATFORM_DATA_ROOT}|g" "${PAYLOAD_CFG}/platform-paths.sh" \
+    > /etc/profile.d/platform-paths.sh
+chmod 0644 /etc/profile.d/platform-paths.sh
+rm -f /etc/profile.d/home-bin.sh
+PATHS_HOOK='[ -r /etc/profile.d/platform-paths.sh ] && . /etc/profile.d/platform-paths.sh'
+if ! grep -qF "${PATHS_HOOK}" /etc/bash.bashrc; then
+    printf '\n# User bins and the work area (tech-vm guest-install.sh, G-20)\n%s\n' \
+        "${PATHS_HOOK}" >> /etc/bash.bashrc
+fi
 
 # --- direnv hook --------------------------------------------------------------
 # In /etc/bash.bashrc, not profile.d: profile.d runs for login shells only, and
