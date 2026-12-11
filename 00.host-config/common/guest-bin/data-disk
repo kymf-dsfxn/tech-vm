@@ -268,6 +268,11 @@ def ensure_data_layout():
     # graphroot.
     run_or_exit(["install", "-d", "-o", NAMED_USER, "-g", NAMED_USER,
                  "-m", NODE_LOCAL_MODE, DATA_WORK])
+    # Rebuildable tool caches moved off the OS disk (D4): uv, Playwright, and
+    # the C/C++ extension, whose settings name a file here and may not create
+    # a missing parent.
+    run_or_exit(["install", "-d", "-o", NAMED_USER, "-g", NAMED_USER,
+                 "-m", NODE_LOCAL_MODE, f"{DATA_WORK}/cache"])
     retire_old_work()
     ensure_ignore_include()
 

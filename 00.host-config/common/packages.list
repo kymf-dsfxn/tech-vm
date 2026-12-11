@@ -3,6 +3,14 @@
 # Packages shipped as payload .debs must NOT be listed (a listed name would
 # resolve a second, different copy from the archive); their dependencies must be.
 
+# Kernel (vm-gaps-2 G-36, D14)
+#   linux-image-virtual - the generic kernel image and its modules, with no
+#                  firmware, headers or microcode. guest-install.sh removes
+#                  the installer's linux-generic after this install. Its
+#                  closure adds the release kernel image and modules to the
+#                  offline repo (the target already has them).
+linux-image-virtual
+
 # Base utilities & VMware guest agent
 open-vm-tools
 less

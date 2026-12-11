@@ -38,6 +38,8 @@ common/
                                share permission scan.
     image-build-info           Prints identity, timestamp, and with
                                --manifest the full build manifest.
+    vscode-server-prune        Removes old VS Code server builds; a weekly
+                               user timer runs it. --dry-run reports only.
   packages.list                Every apt package the guest installs. At the
                                top on purpose: the most-edited input.
   tests/                       Unit tests for platform_node.py, plus the CLI
@@ -194,6 +196,29 @@ omission: the image pins what it installs at build time, and the archive keeps
 those packages patched between rebuilds. The payload `.deb` packages
 (Syncthing, the company CA) and the standalone tools in `/usr/local/bin` do not
 take part; they change only with a rebuild.
+
+## The OS disk
+
+The OS disk holds the image, never data. Since 2.6.0 `guest-install.sh` keeps
+it small and stops it growing (vm-gaps-2 G-21, G-28, G-29, G-36, G-37):
+
+- The kernel is `linux-image-virtual`: the generic kernel and its modules, with
+  no firmware, headers or microcode. The installer's `linux-generic` goes, and
+  with it `ubuntu-kernel-accessories` (bpftrace, bcc, perf, and their LLVM and
+  clang). `kdump-tools` stays installed, because `ubuntu-server-minimal`
+  depends on it, but it is off, and `grub.d/zz-dsfxn-no-crashkernel.cfg` takes
+  out the 512 MB crash-kernel reservation. unattended-upgrades follows the
+  virtual kernel. No module that the guest uses is missing: `vmxnet3`,
+  `vmw_pvscsi`, `vmw_balloon`, `vmw_vmci` and `dm-crypt` are all in
+  `linux-modules`.
+- The installer's `/swap.img` is deleted; swap is off.
+- The journal is capped at 500 MB, and the apt package cache is emptied weekly.
+- A weekly user timer, `vscode-server-prune.timer`, keeps the two newest VS Code
+  server builds and any running one, and removes the rest with old extension
+  installers. Run `vscode-server-prune --dry-run` to see what it would remove.
+- The C/C++ extension's caches go to the work area on the data disk (the home
+  overlay's `.vscode-server/data/Machine/settings.json`), as do the uv and
+  Playwright caches and the company Maven repositories.
 
 ## packages.list
 

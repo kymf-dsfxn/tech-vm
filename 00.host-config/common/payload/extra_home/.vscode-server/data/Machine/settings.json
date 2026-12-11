@@ -1,0 +1,8 @@
+{
+    // tech-vm home overlay (vm-gaps-2 G-37, D4). The C/C++ extension keeps its
+    // caches in the work area on the data disk, not on the small OS disk: the
+    // browse database of one large workspace reached 2 GB. data-disk creates
+    // the cache directory at unlock. The precompiled headers go to cache/ipch.
+    "C_Cpp.intelliSenseCachePath": "/srv/dsfxn/work-data/cache",
+    "C_Cpp.default.browse.databaseFilename": "/srv/dsfxn/work-data/cache/vscode-cpptools.${workspaceFolderBasename}.browse.VC.db"
+}

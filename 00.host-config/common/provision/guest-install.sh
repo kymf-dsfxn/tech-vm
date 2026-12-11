@@ -121,12 +121,69 @@ find /var/mail      -user 1000 -exec chown 404:404 {} + 2>/dev/null || true
 log "Disable snapd and swap"
 systemctl mask snapd.socket snapd.service || true
 sed -i '/[[:space:]]swap[[:space:]]/d' /etc/fstab
+# The installer's swap file, now unused: 4 to 7 GB on the OS disk (G-28).
+rm -f /swap.img
 
 # --- Packages (all from the on-ISO repo) -------------------------------------
 log "Install packages from the on-ISO repo"
 mapfile -t PKGS < <(grep -vE '^\s*(#|$)' "${PACKAGES_LIST}")
 info "Installing: ${PKGS[*]}"
 apt-get "${APT_LOCAL[@]}" install -y --no-install-recommends "${PKGS[@]}"
+
+# --- Kernel: virtual flavour, no bare-metal parts (G-36, D13, D14) -----------
+# packages.list brings linux-image-virtual: the same kernel image, with no
+# firmware, headers or microcode. The installer's linux-generic pulls those in,
+# and ubuntu-kernel-accessories (bpftrace, bcc and their LLVM and clang).
+# Measured on 0020: 1.27 GB. The removals are named, because 01autoremove never
+# autoremoves linux-firmware and Recommends keep the headers and microcode.
+# The module packages stay: linux-modules depends on the zfs and v4l2loopback
+# ones. kdump-tools stays too, because ubuntu-server-minimal depends on it; it
+# is off, and the crash-kernel reservation goes below.
+log "Kernel: linux-image-virtual; remove firmware, headers and accessories"
+mapfile -t KERNEL_DROP < <(dpkg-query -W -f='${db:Status-Status} ${Package}\n' \
+    linux-generic linux-image-generic linux-headers-generic ubuntu-kernel-accessories \
+    bpftrace bpfcc-tools linux-perf intel-microcode amd64-microcode \
+    'linux-firmware*' 'linux-headers-*' 'linux-tools-*' 2> /dev/null |
+    awk '$1 == "installed" { print $2 }')
+if ((${#KERNEL_DROP[@]})); then
+    info "Removing: ${KERNEL_DROP[*]}"
+    apt-get "${APT_LOCAL[@]}" purge -y --autoremove "${KERNEL_DROP[@]}"
+fi
+for pkg in linux-image-virtual ubuntu-server-minimal kdump-tools; do
+    if ! dpkg-query -W -f='${db:Status-Status}' "${pkg}" 2> /dev/null | grep -qx installed; then
+        echo "guest-install: ${pkg} is not installed after the kernel step" >&2
+        exit 1
+    fi
+done
+compgen -G '/boot/vmlinuz-*' > /dev/null || {
+    echo "guest-install: no kernel in /boot after the kernel step" >&2
+    exit 1
+}
+info "Kernels: $(cd /boot && echo vmlinuz-*)"
+
+# No crash-kernel reservation (D13): 512 MB of guest RAM. kdump-tools ships
+# /etc/default/grub.d/kdump-tools.cfg, which adds crashkernel= whether kdump is
+# on or not. This file is read after it (grub-mkconfig sources the directory
+# in glob order, and a name starting with a digit would sort first) and takes
+# the parameter out, so a kdump-tools upgrade cannot bring it back.
+echo 'kdump-tools kdump-tools/use_kdump boolean false' | debconf-set-selections
+systemctl disable kdump-tools.service 2> /dev/null || true
+install -m 0644 "${PAYLOAD_CFG}/grub-no-crashkernel.cfg" \
+    /etc/default/grub.d/zz-dsfxn-no-crashkernel.cfg
+update-grub || info "update-grub failed: crashkernel= stays until the next update-grub"
+
+# --- OS disk limits (G-29) ----------------------------------------------------
+# journald keeps 10% of the filesystem by default (3 GB on 0020). apt keeps
+# every package that unattended-upgrades downloads; CleanInterval empties the
+# cache weekly (AutocleanInterval would keep the current versions).
+log "Cap the journal at 500M, clean the apt cache weekly"
+install -d -m 0755 /etc/systemd/journald.conf.d
+printf '# tech-vm guest-install.sh (G-29)\n[Journal]\nSystemMaxUse=500M\n' \
+    > /etc/systemd/journald.conf.d/50-size.conf
+chmod 0644 /etc/systemd/journald.conf.d/50-size.conf
+printf '// tech-vm guest-install.sh (G-29): apt-get clean once a week.\nAPT::Periodic::CleanInterval "7";\n' \
+    > /etc/apt/apt.conf.d/52dsfxn-clean
+chmod 0644 /etc/apt/apt.conf.d/52dsfxn-clean
 
 # --- Mask nmbd ---------------------------------------------------------------
 # smb.conf sets `disable netbios = yes`, so nmbd has nothing to serve. Masked
@@ -650,6 +707,44 @@ ryuk.container.privileged=true
 EOF
 chown "${NAMED_USER}:${NAMED_USER}" "/home/${NAMED_USER}/.testcontainers.properties"
 chmod 0644 "/home/${NAMED_USER}/.testcontainers.properties"
+
+# --- VS Code server cleanup (G-37) --------------------------------------------
+# VS Code keeps every server build it installs (5 builds, 3.2 GB on 0020) and
+# every extension installer. A weekly user timer keeps the two newest builds
+# and any running one. Enabled for every user; the service does nothing for a
+# user without ~/.vscode-server. Linger (above) runs it without a login.
+# The C/C++ cache settings ship in the home overlay
+# (.vscode-server/data/Machine/settings.json).
+log "VS Code server cleanup timer"
+install -m 0755 "${VM_INIT_DIR}/vscode-server-prune" /usr/local/bin/vscode-server-prune
+install -d -m 0755 /etc/systemd/user
+cat > /etc/systemd/user/vscode-server-prune.service <<'EOF'
+# tech-vm guest-install.sh (G-37)
+[Unit]
+Description=Remove old VS Code server builds
+ConditionPathIsDirectory=%h/.vscode-server
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vscode-server-prune
+Nice=10
+IOSchedulingClass=idle
+EOF
+cat > /etc/systemd/user/vscode-server-prune.timer <<'EOF'
+# tech-vm guest-install.sh (G-37)
+[Unit]
+Description=Weekly VS Code server cleanup
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+chmod 0644 /etc/systemd/user/vscode-server-prune.service /etc/systemd/user/vscode-server-prune.timer
+systemctl --global enable vscode-server-prune.timer || info "vscode-server-prune.timer enable failed"
 
 # --- Podman storage relocated onto the platform data root --------------------
 # graphroot on the encrypted disk, not the OS disk: image/layer churn does not

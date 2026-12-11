@@ -140,6 +140,20 @@ and is ported verbatim; deviations are listed in the port's commit message.
 - Runs without root. Under sudo, git runs with `safe.directory=*`, read-only.
 - Exit 0 when nothing failed, 1 when a removal failed (usually permissions).
 
+## vscode-server-prune
+
+- Usage: `vscode-server-prune [--dry-run] [--keep N]`. Runs as the user, from
+  the weekly `vscode-server-prune.timer` (enabled globally, user units).
+- Keeps the N newest builds in `~/.vscode-server/cli/servers` (default 2, at
+  least 1), in the order of the server's `lru.json`, then by mtime, and every
+  build a process of this user runs from. Removes the other builds, their
+  `code-<commit>` launchers, and cached extension installers older than one
+  day. Rewrites `lru.json` to the kept builds.
+- Touches only names of the form `Stable-<40 hex>` (or Insiders, Exploration)
+  and `code-<40 hex>`, never follows or removes a symlink, and works only below
+  `~/.vscode-server`. `--dry-run` changes nothing.
+- Exit 0 when done, also without `~/.vscode-server`; exit 1 on an error.
+
 ## The machine-consumed interfaces (must stay stable)
 
 - `data-disk init` invokes `sync-node marker --create --force`, tolerating

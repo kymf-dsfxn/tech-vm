@@ -71,6 +71,7 @@ COMMON_ASSETS=(
   "guest-bin/data-disk"
   "guest-bin/sync-node"
   "guest-bin/share-clean"
+  "guest-bin/vscode-server-prune"
   "guest-bin/host-drives"
   "guest-bin/platform_node.py"
   "provision/make-manifest.py"

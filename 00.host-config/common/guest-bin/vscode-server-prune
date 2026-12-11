@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""vscode-server-prune - remove old VS Code server builds (vm-gaps-2 G-37).
+
+VS Code installs a new server build in ~/.vscode-server/cli/servers at each
+client update and keeps every old one, about 0.6 GB each. It also keeps every
+extension installer it downloads, in data/CachedExtensionVSIXs.
+
+This keeps the newest builds (two by default, in the order of the server's own
+lru.json) and every build a running process uses. It removes the other builds
+and their code-<commit> launchers, and installers older than one day. VS Code
+never starts an old build, so the client stays connected. A weekly user timer
+runs it; run it by hand with --dry-run to see what it would remove.
+
+Usage: vscode-server-prune [--dry-run] [--keep N] [--home DIR]
+Exit 0 on success, also when there is no ~/.vscode-server. Exit 1 on an error.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+VERSION = "1.0.0"
+BUILD_RE = re.compile(r"^(Stable|Insiders|Exploration)-[0-9a-f]{40}$")
+LAUNCHER_RE = re.compile(r"^code-([0-9a-f]{40})$")
+VSIX_MIN_AGE_S = 24 * 3600
+
+
+def commit_of(build):
+    return build.split("-", 1)[1]
+
+
+def plan(builds, lru, running, mtimes, keep=2):
+    """(kept, removed) build names. builds: the build directories present.
+    lru: the server's own order, newest first. running: builds in use.
+    mtimes: {build: mtime}, the order for builds lru.json does not name."""
+    builds = [b for b in builds if BUILD_RE.match(b)]
+    named = [b for b in lru if b in builds]
+    rest = sorted((b for b in builds if b not in named), key=lambda b: -mtimes.get(b, 0))
+    order = named + rest
+    kept = set(order[:max(keep, 1)]) | (set(running) & set(builds))
+    return [b for b in order if b in kept], [b for b in order if b not in kept]
+
+
+def launchers_to_remove(names, kept_builds, running_commits):
+    """code-<commit> launchers whose commit no kept build and no process uses."""
+    keep = {commit_of(b) for b in kept_builds} | set(running_commits)
+    out = []
+    for name in names:
+        m = LAUNCHER_RE.match(name)
+        if m and m.group(1) not in keep:
+            out.append(name)
+    return sorted(out)
+
+
+def running_builds(server_root, proc="/proc"):
+    """(builds, commits) that this user's processes run from."""
+    builds, commits = set(), set()
+    marker = f"{server_root}/cli/servers/"
+    uid = os.getuid()
+    for pid in os.listdir(proc):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat(f"{proc}/{pid}").st_uid != uid:
+                continue
+            with open(f"{proc}/{pid}/cmdline", "rb") as handle:
+                args = handle.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        for arg in args:
+            if marker in arg:
+                name = arg.split(marker, 1)[1].split("/", 1)[0]
+                if BUILD_RE.match(name):
+                    builds.add(name)
+            base = os.path.basename(arg)
+            m = LAUNCHER_RE.match(base)
+            if m and os.path.dirname(arg) == server_root:
+                commits.add(m.group(1))
+    return builds, commits | {commit_of(b) for b in builds}
+
+
+def _size(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def _remove(path, dry_run):
+    """Remove a real file or directory, never through a symlink."""
+    if path.is_symlink():
+        raise OSError(f"{path} is a symlink, not removed")
+    size = _size(path) if path.is_dir() else path.stat().st_size
+    if not dry_run:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    return size
+
+
+def _write_lru(path, kept):
+    temp = path.with_name(path.name + ".prune")
+    temp.write_text(json.dumps(kept), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="vscode-server-prune",
+                                     description=__doc__.split("\n\n")[1])
+    parser.add_argument("--dry-run", action="store_true", help="report only")
+    parser.add_argument("--keep", type=int, default=2, help="newest builds to keep (default 2)")
+    parser.add_argument("--home", default=str(Path.home()), help=argparse.SUPPRESS)
+    parser.add_argument("--version", action="version", version=VERSION)
+    args = parser.parse_args(argv)
+
+    root = Path(args.home) / ".vscode-server"
+    servers = root / "cli" / "servers"
+    if not root.is_dir() or root.is_symlink():
+        print(f"vscode-server-prune: no {root}, nothing to do")
+        return 0
+    verb = "would remove" if args.dry_run else "removed"
+    freed = 0
+    try:
+        running, running_commits = running_builds(str(root))
+        if servers.is_dir():
+            lru_path = servers / "lru.json"
+            try:
+                lru = json.loads(lru_path.read_text(encoding="utf-8"))
+                lru = [b for b in lru if isinstance(b, str)]
+            except (OSError, ValueError):
+                lru = []
+            present = [p.name for p in servers.iterdir() if p.is_dir() and not p.is_symlink()]
+            mtimes = {b: (servers / b).stat().st_mtime for b in present}
+            kept, removed = plan(present, lru, running, mtimes, args.keep)
+            for build in removed:
+                freed += _remove(servers / build, args.dry_run)
+                print(f"vscode-server-prune: {verb} {build}")
+            if removed and not args.dry_run and lru_path.exists():
+                _write_lru(lru_path, [b for b in lru if b in kept])
+            names = [p.name for p in root.iterdir() if p.is_file() and not p.is_symlink()]
+            for name in launchers_to_remove(names, kept, running_commits):
+                freed += _remove(root / name, args.dry_run)
+                print(f"vscode-server-prune: {verb} {name}")
+        vsix = root / "data" / "CachedExtensionVSIXs"
+        if vsix.is_dir() and not vsix.is_symlink():
+            cutoff = time.time() - VSIX_MIN_AGE_S
+            old = [p for p in vsix.iterdir() if p.is_file() and not p.is_symlink()
+                   and p.stat().st_mtime < cutoff]
+            for p in old:
+                freed += _remove(p, args.dry_run)
+            if old:
+                print(f"vscode-server-prune: {verb} {len(old)} cached extension installers")
+    except OSError as exc:
+        print(f"vscode-server-prune: {exc}", file=sys.stderr)
+        return 1
+    print(f"vscode-server-prune: {verb} {freed / 2**20:.0f} MiB in total")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
