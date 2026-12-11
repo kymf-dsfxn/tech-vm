@@ -1,0 +1,79 @@
+# utils/assessment
+
+Read-only collectors that gather the facts a gap assessment needs, in a fixed
+form, so that each assessment compares like with like. They live in tech-vm
+because they read the master definition (`packages.list`, the payload,
+`build_version`, the vm-definitions) and must change in the same commit as the
+recipe.
+
+| Collector | Runs on | Reads |
+| --- | --- | --- |
+| `guest/collect-guest.py` | each Ubuntu guest, as the named user | build identity, OS disk use, packages, installed and home files against the master, shell environment, data disk and node-local state, podman, Syncthing (REST, read-only), SSH, toolchain, Samba |
+| `windows/Collect-Host.ps1` | each Windows laptop | CPU core classes, power and virtualisation settings, free space, VMware Workstation and `vmnet8`, the VM inventory with real and nominal disk sizes, ISOs, the SSH setup and agent use |
+
+## Rules
+
+1. Read-only. A collector changes nothing. The guest collector uses `sudo -n`
+   for reads only. Without it, a root-only fact reads `not-readable`, never
+   `missing`. It never asks Syncthing to scan, pause or change anything.
+2. No secrets in the bundle. Keys are reported as present, mode, owner and
+   fingerprint. API keys are used in memory and never written. Every raw file
+   passes a mask, and a final scan redacts any line that still matches a
+   secret pattern and prints where.
+3. Offline by default. `--network` (`-Network`) adds probes: GitHub `ssh -T`
+   and the hub port. Nothing connects to the cosng hosts.
+4. Each check has one status: `ok`, `differs`, `missing`, `not-readable`,
+   `warn`, `info` or `error`. A note names the gap ID it relates to.
+5. The schema carries a version (`tech-vm.assessment.guest/1`,
+   `tech-vm.assessment.windows-host/1`).
+
+## Running
+
+Guest, from the share checkout:
+
+```bash
+/srv/dsfxn/share/10.dev/10.repos/gh-dsfxn/tech-vm/utils/assessment/guest/collect-guest.py
+```
+
+It takes under a minute. The bundle goes to
+`wd.virtual-machines/assessments/<yyyymmdd>/<host>/` in the share when that
+folder exists, else to `./assessments/`. `--out DIR` overrides it.
+`--sections build,syncthing` runs a subset. `--no-sudo` skips every `sudo`.
+
+Windows host, in a normal PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Collect-Host.ps1
+```
+
+The bundle goes to `C:\local-data\k-vm\_assessments\<yyyyMMdd>\<COMPUTERNAME>\`.
+Copy it into `wd.virtual-machines\assessments\<yyyymmdd>\` beside the guest
+bundles. An elevated run adds BitLocker, Defender and, on some builds, the
+power-throttling list.
+
+## The bundle
+
+```text
+collect.json   schema, host, time, options, and one item per check
+collect.txt    the checks that need attention first, then all checks by section
+raw/           command outputs and diffs, one file each, masked
+```
+
+An item:
+
+```json
+{"section": "os-disk", "check": "swap-file", "status": "warn",
+ "value": "/swap.img 4.00 GiB, not active", "note": "G-28"}
+```
+
+## Tests
+
+```bash
+python3 -m unittest discover utils/assessment/tests
+```
+
+The tests cover the mask, the secret scan, the `/etc/gitconfig` comparison
+and the summary order. `Collect-Host.ps1` parses cleanly and passes
+PSScriptAnalyzer 1.22 at warning level, apart from `Write-Host` for console
+progress. A Linux PowerShell container proves that a failed section does not
+stop the run. Its first run on a real Windows host is its real test.

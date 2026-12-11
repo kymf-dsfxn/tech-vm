@@ -47,3 +47,7 @@ machine:
   development against PostgreSQL: libpq and `psql` from the archive, pgJDBC
   linked into the Liquibase library directory, and why no driver is bundled
   for Python.
+
+`utils/assessment` holds read-only collectors for the guests and the Windows
+hosts. They compare a running estate with this repository and feed the gap
+assessments. Its README states the rules and the bundle format.
