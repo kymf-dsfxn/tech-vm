@@ -46,7 +46,7 @@ compared with the list after it.
 
 | Collector | Version |
 | --- | --- |
-| `guest/collect-guest.py` | 1.2.1 (with `guest/share_scan.py`) |
+| `guest/collect-guest.py` | 1.2.2 (with `guest/share_scan.py`) |
 | `windows/Collect-Host.ps1` | 1.1.0 |
 | `nas/collect-nas.py` | 1.1.0 (one hash over it and `collect-nas.sh`) |
 | `manifest/share-manifest.py` | 1.0.0 (`--version`, and line 1 of each manifest) |

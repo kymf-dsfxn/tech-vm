@@ -27,12 +27,13 @@ built to tolerate that.
 The passphrase is only ever typed at the `data-disk` prompts. Nothing persists
 it: no keyfile, no crypttab, no host-side escrow. Lose it and the data is gone.
 
-LUKS is opened with `--allow-discards` (decision D5). An observer of the vmdk
-learns which blocks are free, never what any block holds. In return,
-`fstrim.timer` (on by default in Ubuntu) can hand free blocks back to the
-sparse vmdk, and the vmdk can shrink in place instead of only by a rebuild.
-That works only where the virtual disk accepts discards: `lsblk -D` shows a
-`DISC-MAX` above `0B`. A pvscsi disk without `virtualSSD` shows `0B`.
+LUKS is opened without `--allow-discards` (decision D5). VMware Workstation
+offers the guest no discards: on the canary, `lsblk -D` showed `DISC-MAX 0B`
+for a pvscsi disk with `virtualSSD` and for an NVMe disk. Discards would show
+an observer of the vmdk which blocks are free and would return no space. So
+the sparse data vmdk only grows, and freed space inside LUKS stays allocated
+on the host. A total refresh, which creates a new data disk, is the way to
+shrink it.
 
 ## Never unlocked at boot
 

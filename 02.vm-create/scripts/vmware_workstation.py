@@ -322,8 +322,8 @@ def build_vmx_content(definition: dict) -> str:
         lines.append(_vmx_line(f"scsi0:{index}.present", "TRUE"))
         lines.append(_vmx_line(f"scsi0:{index}.fileName", disk["FileName"]))
         lines.append(_vmx_line(f"scsi0:{index}.deviceType", "scsi-hardDisk"))
-        # The guest sees a non-rotational disk, which is the condition for it
-        # to send discards (D5, G-35). The canary proves the space comes back.
+        # Off by default since 2.6.2. On pvscsi it gave the guest neither a
+        # non-rotational disk nor discards (canary, D5, G-35).
         if definition.get("VirtualSsd"):
             lines.append(_vmx_line(f"scsi0:{index}.virtualSSD", "1"))
 

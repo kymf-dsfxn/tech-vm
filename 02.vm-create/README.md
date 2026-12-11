@@ -58,8 +58,8 @@ headroom, so that the guest does not depend on E-cores. The host checklist in
 The core disk is 64 GB (since 2.6.0; 32 GB before). The disk is sparse, so the
 host pays only for what the guest uses; the target for a fresh image is under
 8 GB, a canary check. The
-data disk is 512 GB, also sparse. `VirtualSsd` (default true) marks both disks
-as SSDs, so the guest can send discards (`capability.encrypted-datadisk.md`).
+data disk is 512 GB, also sparse. It only grows: Workstation offers the guest
+no discards, so `VirtualSsd` is false (`capability.encrypted-datadisk.md`).
 
 ## Processors and cores
 

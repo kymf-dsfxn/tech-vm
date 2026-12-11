@@ -56,7 +56,7 @@ _SETTINGS = [
     ("VdiskManagerPath", "vdisk_manager_path", "str", None, False),
     ("EnableSecureBoot", "enable_secure_boot", "bool", False, False),
     ("DisableSideChannelMitigations", "disable_side_channel_mitigations", "bool", False, False),
-    ("VirtualSsd", "virtual_ssd", "bool", True, False),
+    ("VirtualSsd", "virtual_ssd", "bool", False, False),
     ("DataDiskSourcePath", "data_disk_source_path", "str", None, False),
     ("HostSharedDrives", "host_shared_drives", "str", "C:rw,X:rw,S:rw", False),
 ]
@@ -215,7 +215,7 @@ def _add_domain_arguments(parser):
     for flag_base, dest, help_on in [
         ("secure-boot", "enable_secure_boot", "Enable UEFI secure boot"),
         ("side-channel-mitigations", "disable_side_channel_mitigations", "Disable side-channel mitigations"),
-        ("virtual-ssd", "virtual_ssd", "Present the disks as SSDs, so the guest can send discards"),
+        ("virtual-ssd", "virtual_ssd", "Set virtualSSD on the disks (no effect on pvscsi, D5)"),
     ]:
         group = parser.add_mutually_exclusive_group()
         if dest == "disable_side_channel_mitigations":

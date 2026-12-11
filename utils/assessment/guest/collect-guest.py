@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Bump on every change: patch for a fix, minor for a new check, major with SCHEMA.
-COLLECTOR_VERSION = "1.2.1"
+COLLECTOR_VERSION = "1.2.2"
 SCHEMA = "tech-vm.assessment.guest/1"
 STATUSES = ("ok", "differs", "missing", "not-readable", "warn", "info", "error")
 
@@ -635,7 +635,10 @@ def s_data_disk(b, r, ctx):
     rc, out, err = r.run(["cryptsetup", "status", "dsfxn_data"], sudo=True)
     if rc == 0:
         flags = re.search(r"^\s*flags:\s*(.*)$", out, re.MULTILINE)
-        b.add(sec, "luks-discards", "ok" if flags and "discards" in flags.group(1) else "info",
+        # D5: no discards. Workstation offers none, so the flag only shows the
+        # host which blocks are free. A mapper opened before 2.6.2 keeps it.
+        on = bool(flags and "discards" in flags.group(1))
+        b.add(sec, "luks-discards", "warn" if on else "ok",
               flags.group(1).strip() if flags else "no flags (discards off)", "G-35, D5")
     else:
         b.add(sec, "luks-discards", "not-readable", (err or out).strip()[:200])

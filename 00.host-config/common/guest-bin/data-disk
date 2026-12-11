@@ -57,11 +57,11 @@ DATA_MOUNT_LOCKED_MODE = "0500"
 # with four digits too; GNU install keeps it unless the mode says otherwise.
 NODE_LOCAL_MODE = "00755"
 
-# LUKS passes discards through (D5, G-35), so fstrim.timer can return free
-# blocks to a sparse vmdk. The cost: the host sees which blocks are free,
-# never their content. It reclaims space only where the virtual disk accepts
-# discards (lsblk -D shows DISC-MAX above 0B), which the canary proves.
-LUKS_OPEN_OPTIONS = ["--allow-discards"]
+# No --allow-discards (D5, G-35). The canary on 2026-12-11 showed that VMware
+# Workstation offers no discards to the guest: DISC-MAX 0B on pvscsi with
+# virtualSSD and on NVMe. Discards would show the host which blocks are free
+# and return no space, so the vmdk only grows and a refresh shrinks it.
+LUKS_OPEN_OPTIONS = []
 
 NAMED_USER = _D["named_user"]
 

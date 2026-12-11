@@ -43,7 +43,7 @@ class Definitions(unittest.TestCase):
                 self.assertEqual(d["MemoryMB"], 20480)
                 self.assertLessEqual(d["ProcessorCount"] * d["CoresPerSocket"], 8)
                 self.assertTrue(d["HostLabel"])
-                self.assertIs(d["VirtualSsd"], True)
+                self.assertIs(d["VirtualSsd"], False)
 
     def test_each_host_runs_one_vm(self):
         labels = [definition(n)["HostLabel"] for n in NODES]
