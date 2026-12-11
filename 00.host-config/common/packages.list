@@ -48,8 +48,27 @@ shellcheck
 #            /etc/bash.bashrc; the payload direnv.toml whitelists the .envrc files.
 direnv
 
+# Browser test runtime (vm-gaps-2 G-25)
+#   The shared libraries that Playwright's Chromium and headless shell link
+#   against and the base image lacks; `playwright install chromium` downloads
+#   the browser only. libxi6 and libxres1 are needed indirectly. Measured on
+#   26.04: 31 packages, 213 MB, nearly all of it libgbm1's Mesa backend
+#   (mesa-libgallium, libllvm22, libz3-4). Chromium links libgbm directly.
+libasound2t64
+libatk-bridge2.0-0t64
+libatk1.0-0t64
+libatspi2.0-0t64
+libgbm1
+libxcomposite1
+libxdamage1
+libxfixes3
+libxi6
+libxkbcommon0
+libxrandr2
+libxres1
+
 # Diagnostics
-#   strace         - system call tracing; how the setgid seccomp fault was found.
+#   strace        - system call tracing; how the setgid seccomp fault was found.
 #   bind9-dnsutils - dig and nslookup, for the split-horizon DNS checks.
 strace
 bind9-dnsutils

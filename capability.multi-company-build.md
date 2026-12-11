@@ -46,6 +46,11 @@ The company local repositories and the MICOS C build root are in the node-local 
 - `~/.local/bin` and `~/bin` go to the front of `PATH`, once each, when they exist. `uv tool`, `pipx` and the Claude CLI install into `~/.local/bin`, and the image creates it for the named user. The skeleton `~/.profile` no longer adds the two directories, because it added them a second time after `profile.d` (G-20).
 - `DSFXN_WORK` names the work area, `/srv/dsfxn/work-data`. `guest-install.sh` writes the data root into the file from the platform identity.
 - `UV_CACHE_DIR` and `PLAYWRIGHT_BROWSERS_PATH` point into `$DSFXN_WORK/cache/` when the work area is writable, that is when the disk is unlocked. Otherwise the tools keep their defaults under `~/.cache`. A shell started before unlock keeps the defaults until a new shell starts.
+- `DOCKER_HOST` names the user's rootless podman socket, `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` the same path, and `TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED` is `true`, when podman is installed. 2.5.0 set `DOCKER_HOST` for login shells only.
+
+Testcontainers runs without project settings (G-26, D8). Besides the variables above, `guest-install.sh` turns on linger for the named user, so `podman.socket` exists at boot and not only during a login session. It writes `~/.testcontainers.properties` with `docker.host` and `ryuk.container.privileged=true` for test runners that start without a shell. And a drop-in, `/etc/containers/registries.conf.d/50-dsfxn-unqualified.conf`, makes Docker Hub the one search registry, so short names such as `testcontainers/ryuk` resolve. Podman storage is on the data disk, so containers start only after `data-disk unlock`.
+
+Playwright's Chromium needs 12 shared libraries that the base image lacks (G-25). `packages.list` names them under "Browser test runtime". They cost 213 MB, nearly all of it the Mesa backend of `libgbm1`.
 
 The MICOS variables (`MICOS_WORK_ROOT`, `MICOS_REPOS`, `MICOS_VENDOR`) are Tieto context, so they live in `gh-tb/.envrc`, with `MICOS_WORK_ROOT` derived from `DSFXN_WORK` and a fallback for older images (G-24). An edit to a company `.envrc` is safe only on a node with the whitelist below. On a node without it, the edit blocks the file, `MAVEN_ARGS` included, until someone runs `direnv allow` there.
 

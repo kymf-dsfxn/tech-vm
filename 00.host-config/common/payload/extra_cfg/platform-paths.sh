@@ -1,7 +1,7 @@
 # shellcheck shell=sh
-# Shell paths for every user. tech-vm guest-install.sh installs this as
-# /etc/profile.d/platform-paths.sh and replaces @DATA_ROOT@ with the platform
-# data root.
+# Shell paths and environment for every user. tech-vm guest-install.sh
+# installs this as /etc/profile.d/platform-paths.sh and replaces @DATA_ROOT@
+# with the platform data root.
 #
 # /etc/profile sources this for login shells, and /etc/bash.bashrc for every
 # interactive bash, so a login shell reads it twice. Each step is idempotent.
@@ -29,4 +29,16 @@ export DSFXN_WORK="@DATA_ROOT@/work-data"
 if [ -d "$DSFXN_WORK" ] && [ -w "$DSFXN_WORK" ]; then
     export UV_CACHE_DIR="$DSFXN_WORK/cache/uv"
     export PLAYWRIGHT_BROWSERS_PATH="$DSFXN_WORK/cache/ms-playwright"
+fi
+
+# Docker-API clients and Testcontainers on rootless podman (G-26, D8). The
+# per-user socket comes from podman.socket. Ryuk mounts that socket and needs
+# privileged mode under rootless podman. ~/.testcontainers.properties says the
+# same for test runners that start without a shell.
+if command -v podman > /dev/null 2>&1; then
+    _pp_sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
+    export DOCKER_HOST="unix://$_pp_sock"
+    export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE="$_pp_sock"
+    export TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED=true
+    unset _pp_sock
 fi

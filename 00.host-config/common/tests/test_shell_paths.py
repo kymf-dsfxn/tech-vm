@@ -23,6 +23,8 @@ INSTALL = (COMMON / "provision" / "guest-install.sh").read_text(encoding="utf-8"
 CFG = COMMON / "payload" / "extra_cfg"
 SHELLS = [s for s in ("dash", "bash") if shutil.which(s)]
 BASE_PATH = "/usr/bin:/bin"
+ENV_NAMES = ("DSFXN_WORK", "UV_CACHE_DIR", "PLAYWRIGHT_BROWSERS_PATH", "DOCKER_HOST",
+             "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED")
 
 
 def work_area(data_root="/srv/dsfxn"):
@@ -45,12 +47,13 @@ class Snippet(unittest.TestCase):
         self.snippet = self.tmp / "platform-paths.sh"
         self.snippet.write_text(rendered, encoding="utf-8")
 
-    def run_snippet(self, shell, path=BASE_PATH):
+    def run_snippet(self, shell, path=BASE_PATH, **extra):
+        names = " ".join(ENV_NAMES)
         script = (f'. "{self.snippet}"; . "{self.snippet}"; '
                   'printf "PATH=%s\\n" "$PATH"; '
-                  'for v in DSFXN_WORK UV_CACHE_DIR PLAYWRIGHT_BROWSERS_PATH; do '
+                  f'for v in {names}; do '
                   'eval "printf \'%s=%s\\n\' $v \\"\\${$v-__unset__}\\""; done')
-        env = {"HOME": str(self.home), "PATH": path}
+        env = {"HOME": str(self.home), "PATH": path, **extra}
         exe = shutil.which(shell)
         out = subprocess.run([exe, "-c", script], env=env, capture_output=True, text=True,
                              check=True).stdout
@@ -114,6 +117,41 @@ class Snippet(unittest.TestCase):
                 self.assertEqual(self.run_snippet(shell)["UV_CACHE_DIR"], "__unset__")
 
 
+    def fake_bin(self, *names):
+        d = self.tmp / "fakebin"
+        d.mkdir(exist_ok=True)
+        for name in names:
+            (d / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (d / name).chmod(0o755)
+        return str(d)
+
+    def test_container_environment_with_podman(self):
+        path = f"{self.fake_bin('podman')}:{BASE_PATH}"
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                out = self.run_snippet(shell, path, XDG_RUNTIME_DIR="/run/user/4242")
+                sock = "/run/user/4242/podman/podman.sock"
+                self.assertEqual(out["DOCKER_HOST"], f"unix://{sock}")
+                self.assertEqual(out["TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE"], sock)
+                self.assertEqual(out["TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED"], "true")
+
+    def test_container_socket_without_runtime_dir(self):
+        path = f"{self.fake_bin('podman')}:{BASE_PATH}"
+        uid = os.getuid()
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                out = self.run_snippet(shell, path)
+                self.assertEqual(out["DOCKER_HOST"], f"unix:///run/user/{uid}/podman/podman.sock")
+
+    def test_no_container_environment_without_podman(self):
+        path = self.fake_bin()  # an empty directory: no podman
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                out = self.run_snippet(shell, path, XDG_RUNTIME_DIR="/run/user/4242")
+                self.assertEqual(out["DOCKER_HOST"], "__unset__")
+                self.assertEqual(out["TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED"], "__unset__")
+
+
 class GuestInstall(unittest.TestCase):
     def test_skeleton_profile_adds_no_path(self):
         m = re.search(r"cat > /etc/skel/\.profile <<'EOF'\n(.*?)\nEOF\n", INSTALL, re.DOTALL)
@@ -133,6 +171,42 @@ class GuestInstall(unittest.TestCase):
 
     def test_local_bin_created(self):
         self.assertIn('"/home/${NAMED_USER}/.local/bin"', INSTALL)
+
+    def test_docker_host_only_from_the_snippet(self):
+        self.assertNotIn("> /etc/profile.d/podman-docker-host.sh", INSTALL)
+        self.assertIn("rm -f /etc/profile.d/podman-docker-host.sh", INSTALL)
+
+    def test_linger_flag_for_named_user(self):
+        self.assertIn('touch "/var/lib/systemd/linger/${NAMED_USER}"', INSTALL)
+
+    def heredoc(self, target):
+        m = re.search(re.escape(f"cat > {target} <<") + r"'?EOF'?\n(.*?)\nEOF\n", INSTALL, re.DOTALL)
+        self.assertIsNotNone(m, target)
+        return m.group(1)
+
+    def test_short_names_resolve_to_docker_hub(self):
+        body = self.heredoc("/etc/containers/registries.conf.d/50-dsfxn-unqualified.conf")
+        self.assertRegex(body, r'(?m)^unqualified-search-registries = \["docker.io"\]$')
+
+    def test_testcontainers_properties(self):
+        body = self.heredoc('"/home/${NAMED_USER}/.testcontainers.properties"')
+        props = dict(line.split("=", 1) for line in body.splitlines()
+                     if line and not line.startswith("#"))
+        self.assertEqual(props, {
+            "docker.host": "unix:///run/user/${NAMED_USER_UID}/podman/podman.sock",
+            "ryuk.container.privileged": "true"})
+
+
+class Packages(unittest.TestCase):
+    def test_playwright_libraries_listed_as_the_collector_checks(self):
+        listed = {ln.strip() for ln in (COMMON / "packages.list").read_text(encoding="utf-8")
+                  .splitlines() if ln.strip() and not ln.lstrip().startswith("#")}
+        collector = (COMMON.parents[1] / "utils" / "assessment" / "guest"
+                     / "collect-guest.py").read_text(encoding="utf-8")
+        block = re.search(r"PLAYWRIGHT_LIBS = \((.*?)\)", collector, re.DOTALL).group(1)
+        wanted = set(re.findall(r'"([^"]+)"', block))
+        self.assertEqual(len(wanted), 12)
+        self.assertLessEqual(wanted, listed)
 
 
 class MavenSettings(unittest.TestCase):

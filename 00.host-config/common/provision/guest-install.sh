@@ -292,10 +292,12 @@ install -d -o "${NAMED_USER}" -g "${NAMED_USER}" -m 0755 \
 
 # --- Shell paths: user bins, work area ----------------------------------------
 # One snippet for every user (G-20, G-21, D4): ~/.local/bin and ~/bin on PATH
-# once each, DSFXN_WORK, and the uv and Playwright caches in the work area when
-# it is writable. profile.d covers login shells; /etc/bash.bashrc covers the
-# interactive shells that are not login shells. Replaces home-bin.sh (2.5.0).
-log "Install shell paths snippet (PATH, DSFXN_WORK, caches)"
+# once each, DSFXN_WORK, the uv and Playwright caches in the work area when
+# it is writable, and DOCKER_HOST with the Testcontainers variables (G-26).
+# profile.d covers login shells; /etc/bash.bashrc covers the interactive
+# shells that are not login shells. Replaces home-bin.sh and
+# podman-docker-host.sh (2.5.0).
+log "Install shell paths snippet (PATH, DSFXN_WORK, caches, DOCKER_HOST)"
 sed "s|@DATA_ROOT@|${PLATFORM_DATA_ROOT}|g" "${PAYLOAD_CFG}/platform-paths.sh" \
     > /etc/profile.d/platform-paths.sh
 chmod 0644 /etc/profile.d/platform-paths.sh
@@ -613,15 +615,41 @@ fi
 log "Enable rootless podman socket for all users"
 if [[ -f /usr/lib/systemd/user/podman.socket ]]; then
     systemctl --global enable podman.socket || info "podman.socket enable failed"
-    # Point Docker-API clients at the rootless socket. $(id -u) stays literal so
-    # it resolves per-user at login.
-    printf 'export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"\n' \
-        > /etc/profile.d/podman-docker-host.sh
-    chmod 0644 /etc/profile.d/podman-docker-host.sh
-    info "podman.socket enabled globally; DOCKER_HOST set via profile.d"
+    info "podman.socket enabled globally"
 else
     info "podman.socket unit not found, skipping"
 fi
+# DOCKER_HOST and the Testcontainers variables come from
+# /etc/profile.d/platform-paths.sh, which every interactive shell reads (G-26).
+# 2.5.0 set DOCKER_HOST here, for login shells only.
+rm -f /etc/profile.d/podman-docker-host.sh
+
+# --- Testcontainers on rootless podman (G-26, D8) -----------------------------
+# Linger starts the named user's systemd instance at boot, so podman.socket
+# exists without a login session: a test run from a detached job or an IDE
+# finds it. `loginctl enable-linger` needs a running logind, which this chroot
+# lacks; the flag file below is what it writes.
+log "Testcontainers: linger, short names, ~/.testcontainers.properties"
+install -d -m 0755 /var/lib/systemd/linger
+touch "/var/lib/systemd/linger/${NAMED_USER}"
+# Short names such as testcontainers/ryuk resolve to Docker Hub, the one search
+# registry, so podman never has to ask which registry is meant.
+install -d -m 0755 /etc/containers/registries.conf.d
+cat > /etc/containers/registries.conf.d/50-dsfxn-unqualified.conf <<'EOF'
+# tech-vm guest-install.sh (G-26): unqualified image names resolve to Docker Hub.
+unqualified-search-registries = ["docker.io"]
+EOF
+chmod 0644 /etc/containers/registries.conf.d/50-dsfxn-unqualified.conf
+# For test runners that start without a shell, so without the environment
+# from platform-paths.sh. With docker.host a unix socket, Testcontainers mounts
+# that socket into Ryuk; Ryuk needs privileged mode under rootless podman.
+cat > "/home/${NAMED_USER}/.testcontainers.properties" <<EOF
+# tech-vm guest-install.sh (G-26): Testcontainers on rootless podman.
+docker.host=unix:///run/user/${NAMED_USER_UID}/podman/podman.sock
+ryuk.container.privileged=true
+EOF
+chown "${NAMED_USER}:${NAMED_USER}" "/home/${NAMED_USER}/.testcontainers.properties"
+chmod 0644 "/home/${NAMED_USER}/.testcontainers.properties"
 
 # --- Podman storage relocated onto the platform data root --------------------
 # graphroot on the encrypted disk, not the OS disk: image/layer churn does not
