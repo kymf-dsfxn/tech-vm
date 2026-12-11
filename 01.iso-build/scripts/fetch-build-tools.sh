@@ -6,6 +6,9 @@
 # uv and d2. Each download is checksum-verified and staged under
 # .cache/build-tools/bin (git-ignored, not committed).
 #
+# Also fetches the pinned Claude CLI into .cache/build-tools/claude, apart from
+# bin/: guest-install.sh puts it in the named user's home, not /usr/local/bin.
+#
 # Also fetches the pinned Syncthing .deb into .cache/build-tools/deb.
 # build-custom-iso.sh moves it into the guest's extra_deb. It is fetched, not
 # committed, because *.deb is git-ignored: the pin below is what makes the
@@ -63,6 +66,17 @@ SYNCTHING_URL="https://github.com/syncthing/syncthing/releases/download/v${SYNCT
 UV_VERSION="0.12.5"
 UV_TRIPLE="x86_64-unknown-linux-gnu"
 
+# claude: the Claude CLI, one binary. guest-install.sh lays it out as a native
+# install in the named user's home, so it updates itself from there; this pin
+# sets only the version a new node starts with. The sha256 is the linux-x64
+# checksum in the version's manifest.json. To bump: take the version from
+# ${CLAUDE_BASE}/stable, read ${CLAUDE_BASE}/<version>/manifest.json, download
+# the binary once and check it against that checksum, then set both pins.
+CLAUDE_VERSION="2.1.332"
+CLAUDE_SHA256="a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026"
+CLAUDE_BASE="https://downloads.claude.ai/claude-code-releases"
+CLAUDE_URL="${CLAUDE_BASE}/${CLAUDE_VERSION}/linux-x64/claude"
+
 OUT_DIR="${BUILD_DIR}/.cache/build-tools"
 
 # --- Args ------------------------------------------------------------------
@@ -80,10 +94,11 @@ for tool in curl tar sha256sum; do
 done
 
 BIN_DIR="${OUT_DIR}/bin"
-mkdir -p "${BIN_DIR}" "${OUT_DIR}/deb"
+mkdir -p "${BIN_DIR}" "${OUT_DIR}/deb" "${OUT_DIR}/claude"
 OUT_ABS="$(cd "${OUT_DIR}" && pwd)"
 BIN_ABS="${OUT_ABS}/bin"
 DEB_ABS="${OUT_ABS}/deb"
+CLAUDE_ABS="${OUT_ABS}/claude"
 MANIFEST="${OUT_ABS}/build-tools-manifest.txt"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
@@ -125,6 +140,23 @@ curl -fsSL "${SYNCTHING_URL}" -o "${TMP_DIR}/${SYNCTHING_DEB}"
 verify_sha "${TMP_DIR}/${SYNCTHING_DEB}" "${SYNCTHING_SHA256}"
 install -m 0644 "${TMP_DIR}/${SYNCTHING_DEB}" "${DEB_ABS}/${SYNCTHING_DEB}"
 
+# --- claude ------------------------------------------------------------------
+# 400 MB, so a staged copy that already matches the pin is kept. The download
+# goes to the out dir, not TMP_DIR, which may be a small tmpfs.
+_cprint 6 "Fetching claude ${CLAUDE_VERSION}"
+if [[ -f "${CLAUDE_ABS}/claude" ]] \
+    && [[ "$(cat "${CLAUDE_ABS}/version" 2>/dev/null)" == "${CLAUDE_VERSION}" ]] \
+    && [[ "$(sha256sum "${CLAUDE_ABS}/claude" | cut -d' ' -f1)" == "${CLAUDE_SHA256}" ]]; then
+  _cprint 6 "  already staged, checksum matches"
+else
+  rm -f "${CLAUDE_ABS}/claude" "${CLAUDE_ABS}/version"
+  curl -fsSL "${CLAUDE_URL}" -o "${CLAUDE_ABS}/claude.part"
+  verify_sha "${CLAUDE_ABS}/claude.part" "${CLAUDE_SHA256}"
+  mv "${CLAUDE_ABS}/claude.part" "${CLAUDE_ABS}/claude"
+  chmod 0755 "${CLAUDE_ABS}/claude"
+  printf '%s\n' "${CLAUDE_VERSION}" > "${CLAUDE_ABS}/version"
+fi
+
 # --- uv --------------------------------------------------------------------
 if [[ "${UV_VERSION}" == "latest" ]]; then
   # Resolve the newest tag from the releases/latest redirect (no GitHub API).
@@ -156,9 +188,10 @@ chmod 0755 "${BIN_ABS}/uv" "${BIN_ABS}/uvx"
   printf 'd2\t%s\t%s\n'    "${D2_VERSION}"    "${D2_SHA256}"
   printf 'uv\t%s\t%s\n'    "${UV_VERSION}"    "${UV_SHA256}"
   printf 'syncthing\t%s\t%s\n' "${SYNCTHING_VERSION}" "${SYNCTHING_SHA256}"
+  printf 'claude\t%s\t%s\n' "${CLAUDE_VERSION}" "${CLAUDE_SHA256}"
 } > "${MANIFEST}"
 
 _cprint 2 "Staged build tools in ${BIN_ABS}:"
-ls -1 "${BIN_ABS}" "${DEB_ABS}"
+ls -1 "${BIN_ABS}" "${DEB_ABS}" "${CLAUDE_ABS}"
 _cprint 6 "Manifest: ${MANIFEST}"
 _cprint 2 "uv resolved to ${UV_VERSION} (sha256 ${UV_SHA256})"

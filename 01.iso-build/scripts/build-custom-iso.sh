@@ -94,6 +94,9 @@ compgen -G "${BUILD_TOOLS_DIR}/deb/syncthing_*_amd64.deb" >/dev/null \
   || _die "Syncthing .deb not found in ${BUILD_TOOLS_DIR}/deb. Fetch it: ${SCRIPT_DIR}/fetch-build-tools.sh"
 [[ -d "${BUILD_TOOLS_DIR}/bin" ]] \
   || _die "Build tools not found at ${BUILD_TOOLS_DIR}. Fetch them: ${SCRIPT_DIR}/fetch-build-tools.sh"
+# A build-tools cache from before 2.6.1 has no claude/: fail, do not ship without it.
+[[ -f "${BUILD_TOOLS_DIR}/claude/claude" && -f "${BUILD_TOOLS_DIR}/claude/version" ]] \
+  || _die "Claude CLI not found in ${BUILD_TOOLS_DIR}/claude. Fetch it: ${SCRIPT_DIR}/fetch-build-tools.sh"
 command -v xorriso &>/dev/null || _die "xorriso not installed. apt install xorriso"
 command -v python3 &>/dev/null || _die "python3 not installed."
 
@@ -171,7 +174,8 @@ chmod 0755 "${VM_INIT_STAGE}/guest-install.sh" \
 # Offline apt repo
 cp -a "${APT_REPO_DIR}" "${VM_INIT_STAGE}/apt-repo"
 
-# Standalone build tools (syft, shfmt, uv, d2) fetched by fetch-build-tools.sh
+# Standalone build tools (syft, shfmt, uv, d2) and the Claude CLI, fetched by
+# fetch-build-tools.sh
 cp -a "${BUILD_TOOLS_DIR}" "${VM_INIT_STAGE}/build-tools"
 
 # The fetched Syncthing .deb belongs with the other payload .debs. It replaces

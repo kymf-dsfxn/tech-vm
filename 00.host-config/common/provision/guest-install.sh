@@ -664,6 +664,28 @@ else
     info "No build-tools payload, skipping (syft/shfmt/uv/d2 will be absent)"
 fi
 
+# --- Claude CLI, as a native per-user install ----------------------------------
+# The layout `claude install` makes: the binary in
+# ~/.local/share/claude/versions/<version>, linked from ~/.local/bin/claude.
+# The named user owns both, so background updates and `claude update` replace
+# it. install.sh cannot run here, because the install is offline.
+# fetch-build-tools.sh pins the version and its sha256.
+log "Install the Claude CLI for ${NAMED_USER}"
+CLAUDE_STAGE="${BUILD_TOOLS_DIR}/claude"
+claude_version="$(cat "${CLAUDE_STAGE}/version" 2>/dev/null || true)"
+if [[ -f "${CLAUDE_STAGE}/claude" && "${claude_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    claude_share="/home/${NAMED_USER}/.local/share/claude"
+    install -d -o "${NAMED_USER}" -g "${NAMED_USER}" -m 0755 \
+        "/home/${NAMED_USER}/.local/share" "${claude_share}" "${claude_share}/versions"
+    install -o "${NAMED_USER}" -g "${NAMED_USER}" -m 0755 \
+        "${CLAUDE_STAGE}/claude" "${claude_share}/versions/${claude_version}"
+    ln -sfn "${claude_share}/versions/${claude_version}" "/home/${NAMED_USER}/.local/bin/claude"
+    chown -h "${NAMED_USER}:${NAMED_USER}" "/home/${NAMED_USER}/.local/bin/claude"
+    info "Claude CLI ${claude_version} in ~${NAMED_USER}/.local/share/claude"
+else
+    info "No Claude CLI payload, skipping (claude will be absent)"
+fi
+
 # --- Rootless podman socket (Docker-API compatibility) -----------------------
 # Per-user podman socket for Docker-API clients (Testcontainers, fabric8).
 # `--global` writes user-unit symlinks only, so it is safe in this chroot; the

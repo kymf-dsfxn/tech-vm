@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Bump on every change: patch for a fix, minor for a new check, major with SCHEMA.
-COLLECTOR_VERSION = "1.2.0"
+COLLECTOR_VERSION = "1.2.1"
 SCHEMA = "tech-vm.assessment.guest/1"
 STATUSES = ("ok", "differs", "missing", "not-readable", "warn", "info", "error")
 
@@ -58,6 +58,11 @@ REPO_TREES = ("gh-dsfxn", "gh-qf", "gh-tb")
 # The mail domain each tree's identity-*.inc sets (capability.multi-company-build).
 IDENTITY_DOMAINS = {"gh-dsfxn": "disfixian.com", "gh-qf": "q-free.com", "gh-tb": "tieto.com"}
 REPOS_DIR = SHARE / "10.dev" / "10.repos"
+
+# Packages a bucket matches that the recipe keeps on purpose: kdump-tools,
+# which ubuntu-server-minimal depends on, and its makedumpfile (D13), and
+# libllvm, which Mesa's libgbm1 needs for Playwright (G-25).
+KEPT_PACKAGES = {"kernel-accessories": r"^(kdump-tools|makedumpfile|libllvm\d+)$"}
 
 # The 12 libraries Playwright's Chromium lacked on 0020 (gap G-25).
 PLAYWRIGHT_LIBS = (
@@ -127,6 +132,9 @@ TOOLS = (
     ("dbisql", "true"),
     ("liquibase", "true"),
 )
+# Reported when present, but not part of the image: their absence is "info".
+# node: no project needs it; VS Code Server and the Claude CLI carry their own.
+OPTIONAL_TOOLS = {"node": "not installed (not in the image)"}
 
 # -- secrets ---------------------------------------------------------------------
 _KEY_BLOCK = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
@@ -193,7 +201,7 @@ class Runner:
             self._sudo_ok = self.run(["sudo", "-n", "true"])[0] == 0
         return self._sudo_ok
 
-    def run(self, cmd, sudo=False, timeout=120, shell=False):
+    def run(self, cmd, sudo=False, timeout=120, shell=False, env=None):
         """(returncode, stdout, stderr). Never prompts: no stdin, no controlling
         terminal. returncode -1 means the command could not run at all."""
         if sudo and not self.is_root:
@@ -203,7 +211,7 @@ class Runner:
         try:
             p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                errors="replace", timeout=timeout, start_new_session=True,
-                               shell=shell, check=False)
+                               shell=shell, check=False, env=env)
             return p.returncode, p.stdout, p.stderr
         except FileNotFoundError:
             return -1, "", f"not found: {cmd[0]}"
@@ -211,8 +219,11 @@ class Runner:
             return -3, "", f"timeout after {timeout}s"
 
     def login(self, script, timeout=120):
-        """Run in a login + interactive bash, the environment a terminal gets."""
-        return self.run(["bash", "-lic", script], timeout=timeout)
+        """Run in a login + interactive bash, from the clean environment an ssh
+        login starts with. Inheriting the caller's environment would count
+        what the caller's own login already added: every profile.d entry
+        twice."""
+        return self.run(["bash", "-lic", script], timeout=timeout, env=login_env())
 
     def read(self, path, sudo=False):
         """File text, or None when unreadable (with sudo -n as a fallback)."""
@@ -237,6 +248,28 @@ class Runner:
             return int(out.split()[0])
         except (IndexError, ValueError):
             return None
+
+
+# What pam and sshd hand a new login, before any profile script runs.
+LOGIN_KEEP = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "XDG_RUNTIME_DIR")
+DEFAULT_LOGIN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+
+
+def login_env(environ=None, etc_environment="/etc/environment"):
+    """The environment of a fresh login: a few variables kept, PATH from
+    /etc/environment (pam_env), TERM dumb."""
+    environ = os.environ if environ is None else environ
+    env = {k: environ[k] for k in LOGIN_KEEP if k in environ}
+    path = DEFAULT_LOGIN_PATH
+    try:
+        m = re.search(r'^PATH="?([^"\n]*)"?$', Path(etc_environment).read_text(encoding="utf-8"), re.MULTILINE)
+        if m:
+            path = m.group(1)
+    except OSError:
+        pass
+    env["PATH"] = path
+    env["TERM"] = "dumb"
+    return env
 
 
 def gib(n):
@@ -402,12 +435,16 @@ def s_os_disk(b, r, ctx):
         "snapd": r"^snapd$",
     }
     for name, pat in buckets.items():
-        hits = [p for p in pk if re.match(pat, p)]
-        size = sum(pk[p] for p in hits)
+        hits = sorted(p for p in pk if re.match(pat, p))
+        kept = [p for p in hits if re.match(KEPT_PACKAGES.get(name, r"(?!)"), p)]
+        counted = [p for p in hits if p not in kept]
+        size = sum(pk[p] for p in counted)
         status = "info"
         if name in ("firmware", "kernel-headers", "kernel-accessories") and size > 50 * 2**20:
             status = "warn"
-        b.add(sec, f"pkg {name}", status, f"{mib(size)} in {len(hits)} packages", "G-36")
+        value = f"{mib(size)} in {len(counted)} packages" + (f": {' '.join(counted)}" if counted and len(counted) <= 8 else "")
+        note = "G-36" + (f"; kept by decision: {' '.join(kept)}" if kept else "")
+        b.add(sec, f"pkg {name}", status, value, note)
     b.add(sec, "pkg total", "info", f"{gib(sum(pk.values()))} in {len(pk)} packages")
     flavour = [p for p in ("linux-generic", "linux-virtual", "linux-image-virtual", "linux-image-generic") if p in pk]
     b.add(sec, "kernel-flavour", "ok" if "linux-image-virtual" in pk and "linux-firmware" not in pk else "warn",
@@ -903,7 +940,12 @@ def s_toolchain(b, r, ctx):
             f'else printf "__TOOL__{name}\\t\\t\\n"; fi')
     _, out, _ = r.login("; ".join(parts), timeout=180)
     for name, path, ver in re.findall(r"^__TOOL__([\w-]+)\t([^\t]*)\t(.*)$", out, re.MULTILINE):
-        b.add(sec, name, "info" if path else "missing", f"{ver.strip() or '-'}  ({path})" if path else "")
+        if path:
+            b.add(sec, name, "info", f"{ver.strip() or '-'}  ({path})")
+        elif name in OPTIONAL_TOOLS:
+            b.add(sec, name, "info", OPTIONAL_TOOLS[name])
+        else:
+            b.add(sec, name, "missing", "")
     browsers = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(Path.home() / ".cache" / "ms-playwright")
     p = Path(browsers)
     b.add(sec, "playwright-browsers", "info",

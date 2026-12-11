@@ -37,6 +37,12 @@ podman-docker
 catatonit
 uidmap
 passt
+#   nftables, aardvark-dns - netavark's Recommends, which apt-minimal drops.
+#                containers made through the Docker API (Testcontainers)
+#                join a bridge network: netavark needs nft to set it up,
+#                and aardvark-dns resolves network aliases (G-26).
+nftables
+aardvark-dns
 xorriso
 build-essential
 librsvg2-bin
@@ -47,7 +53,8 @@ pkg-config
 
 # Local-build toolchain: matches what the sdlc build images install, so the VM
 # can run full local builds of the code they cover. Non-apt tools (syft, shfmt,
-# uv, d2) are pinned binaries staged by fetch-build-tools.sh, not listed here.
+# uv, d2) and the Claude CLI are pinned binaries staged by fetch-build-tools.sh,
+# not listed here.
 python3-pip
 shellcheck
 

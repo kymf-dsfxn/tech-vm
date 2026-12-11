@@ -209,6 +209,14 @@ class Packages(unittest.TestCase):
         self.assertLessEqual(wanted, listed)
 
 
+    def test_container_networking_listed(self):
+        # The 2.6.0 canary: Testcontainers' first container failed with
+        # "netavark: unable to execute nft". podman run uses pasta and works
+        # without them, so only the Docker API path shows the gap.
+        listed = {ln.strip() for ln in (COMMON / "packages.list").read_text(encoding="utf-8")
+                  .splitlines() if ln.strip() and not ln.lstrip().startswith("#")}
+        self.assertLessEqual({"podman", "nftables", "aardvark-dns"}, listed)
+
 class MavenSettings(unittest.TestCase):
     def setting(self, name):
         root = ET.parse(CFG / name).getroot()

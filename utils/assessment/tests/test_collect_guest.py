@@ -92,5 +92,48 @@ class BundleOutput(unittest.TestCase):
             self.assertNotIn("a/good", attention)
 
 
+
+class LoginEnvironment(unittest.TestCase):
+    def test_fresh_login_drops_the_callers_path(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write('PATH="/usr/local/bin:/usr/bin:/bin"\n')
+        try:
+            env = cg.login_env({"HOME": "/home/k", "USER": "k", "PATH": "/opt/maven/bin:/usr/bin",
+                                "DOCKER_HOST": "unix:///x", "XDG_RUNTIME_DIR": "/run/user/1000"}, f.name)
+        finally:
+            Path(f.name).unlink()
+        self.assertEqual(env["PATH"], "/usr/local/bin:/usr/bin:/bin")
+        self.assertNotIn("DOCKER_HOST", env)
+        self.assertEqual(env["XDG_RUNTIME_DIR"], "/run/user/1000")
+
+    def test_default_path_without_etc_environment(self):
+        self.assertEqual(cg.login_env({}, "/nonexistent")["PATH"], cg.DEFAULT_LOGIN_PATH)
+
+
+class KeptPackages(unittest.TestCase):
+    def test_deliberate_keeps(self):
+        pat = cg.KEPT_PACKAGES["kernel-accessories"]
+        for name in ("kdump-tools", "makedumpfile", "libllvm22"):
+            self.assertRegex(name, pat)
+        for name in ("bpftrace", "linux-tools-common", "libclang1-22"):
+            self.assertNotRegex(name, pat)
+
+
+class Toolchain(unittest.TestCase):
+    def test_optional_tool_absent_is_info(self):
+        class FakeRunner:
+            def login(self, script, timeout=120):
+                return 0, ("__TOOL__git\t/usr/bin/git\tgit version 2.53.0\n"
+                           "__TOOL__node\t\t\n__TOOL__claude\t\t\n"), ""
+
+        with tempfile.TemporaryDirectory() as d:
+            b = cg.Bundle(d)
+            cg.s_toolchain(b, FakeRunner(), {})
+        status = {i["check"]: (i["status"], i["value"]) for i in b.items}
+        self.assertEqual(status["git"][0], "info")
+        self.assertEqual(status["node"], ("info", cg.OPTIONAL_TOOLS["node"]))
+        self.assertEqual(status["claude"][0], "missing")
+
+
 if __name__ == "__main__":
     unittest.main()

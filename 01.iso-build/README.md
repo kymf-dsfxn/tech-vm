@@ -21,7 +21,7 @@ cache.
 # 1. Fetch the package closure into an offline repo (needs docker or podman)
 ./scripts/build-package-repo.sh
 
-# 2. Fetch the standalone build tools (syft, shfmt, uv, d2) and the Syncthing .deb (needs curl, tar, sha256sum)
+# 2. Fetch the standalone build tools (syft, shfmt, uv, d2), the Syncthing .deb and the Claude CLI (needs curl, tar, sha256sum)
 ./scripts/fetch-build-tools.sh
 
 # 3. Build a host ISO (hosts are the <host>/ directories in 00.host-config)
@@ -86,6 +86,14 @@ payload merge brought in. The `.deb` is not committed (`*.deb` is git-ignored),
 so the pin is what makes the version reproducible from a clean clone. To bump
 it, change the version, download the `.deb` once, inspect it, and set the new
 sha256.
+
+The Claude CLI (`CLAUDE_VERSION`, `CLAUDE_SHA256`) goes to
+`.cache/build-tools/claude`, apart from `bin/`. `guest-install.sh` lays it out
+as a native install in the named user's home:
+`~/.local/share/claude/versions/<version>`, linked from `~/.local/bin/claude`.
+The user owns it, so it updates itself, and the pin sets only the version a new
+node starts with. The sha256 is the `linux-x64` checksum in the version's
+`manifest.json`. `build-custom-iso.sh` fails without it.
 
 ## Build metadata and the manifest
 
