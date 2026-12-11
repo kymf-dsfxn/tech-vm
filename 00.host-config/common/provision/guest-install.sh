@@ -613,6 +613,8 @@ SYNCTHING_DEB="$(find "${PAYLOAD_DEB}" -maxdepth 1 -name 'syncthing_*_amd64.deb'
 if [[ -n "${SYNCTHING_DEB}" ]]; then
     apt-get "${APT_LOCAL[@]}" install -y "${SYNCTHING_DEB}"
     install -m 0755 "${VM_INIT_DIR}/sync-node" /usr/local/bin/sync-node
+    # Build output stays synced; share-clean removes it on demand (vm-gaps-2 D17).
+    install -m 0755 "${VM_INIT_DIR}/share-clean" /usr/local/bin/share-clean
     install -d -m 0755 /etc/syncthing
     install -m 0644 "${PAYLOAD_CFG}/syncthing/node-config.xml.template" \
         /etc/syncthing/node-config.xml.template

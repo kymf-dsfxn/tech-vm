@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# =============================================================================
+# share-clean - remove rebuildable build output and caches from the share, on
+# demand. Build output stays synced (decision D17, vm-gaps-2): this command is
+# how its space comes back, on every node at once, because the deletes
+# replicate.
+#
+#   share-clean [PATH ...] [--venvs] [--dist] [--build] [--all] [--apply]
+#
+# Default kinds: Maven `target` beside a pom.xml (what `mvn clean` removes,
+# done offline), and Python tool caches. Opt-in kinds: `.venv`, `dist`,
+# `.build`. Dry run unless --apply.
+#
+# Safety rules, each one enough on its own to refuse a directory:
+#   1. Only inside the share, never under .stversions, never through a symlink.
+#   2. Only inside a git work tree, and only what git itself ignores.
+#   3. Never a directory that holds a tracked file.
+# Rule 2 keeps this out of trees that are not repositories (20.docs, archives),
+# and rule 3 protects fixtures that happen to sit under a build-directory name.
+# =============================================================================
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+SHARE_ROOT = Path(os.environ.get("SHARE_CLEAN_ROOT", "/srv/dsfxn/share")).resolve()
+PRUNE = {".git", ".stversions", "node_modules"}
+
+PY_CACHES = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+PY_PROJECT = ("pyproject.toml", "setup.py", "setup.cfg")
+
+
+def kind_of(path, name, opts):
+    """The kind of build directory `path` is, or None. Looks at siblings only."""
+    parent = path.parent
+    if name == "target" and (parent / "pom.xml").is_file():
+        return "maven"
+    if name in PY_CACHES:
+        return "py-cache"
+    if opts.venvs and name == ".venv" and (path / "pyvenv.cfg").is_file():
+        return "venv"
+    if opts.dist and name == "dist" and any((parent / f).is_file() for f in (*PY_PROJECT, "package.json")):
+        return "dist"
+    if opts.build and name == ".build":
+        return "build"
+    return None
+
+
+def git(top, *args):
+    # safe.directory: under sudo the share is owned by other users, and git
+    # would refuse every command. These calls only read.
+    return subprocess.run(["git", "-c", "safe.directory=*", "-C", str(top), *args],
+                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+
+
+def repo_top(path, cache):
+    for p in (path, *path.parents):
+        if p in cache:
+            return cache[p]
+        if (p / ".git").exists():
+            cache[p] = p
+            return p
+        if p == SHARE_ROOT:
+            break
+    return None
+
+
+def refusal(path, top):
+    """Why `path` must stay, or None when it may go."""
+    if top is None:
+        return "not in a git repository"
+    rel = str(path.relative_to(top))
+    # Tracked files first: git check-ignore never calls a tracked path ignored,
+    # so this order gives the clearer reason.
+    if git(top, "ls-files", "--", rel).stdout.strip():
+        return "holds tracked files"
+    if git(top, "check-ignore", "-q", "--", rel).returncode != 0:
+        return "not ignored by git"
+    return None
+
+
+def size_of(path):
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        for n in filenames + dirnames:
+            try:
+                total += os.lstat(os.path.join(dirpath, n)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+def human(n):
+    if n < 1024:
+        return f"{n} B"
+    for unit in ("KiB", "MiB", "GiB"):
+        n /= 1024
+        if n < 1024 or unit == "GiB":
+            return f"{n:.1f} {unit}"
+    return ""  # not reached
+
+
+def find(roots, opts):
+    """Yield (path, kind) for each candidate, without descending into one."""
+    for root in roots:
+        for dirpath, dirnames, _ in os.walk(root, followlinks=False):
+            keep = []
+            for name in sorted(dirnames):
+                path = Path(dirpath) / name
+                if name in PRUNE or path.is_symlink():
+                    continue
+                kind = kind_of(path, name, opts)
+                if kind:
+                    yield path, kind
+                else:
+                    keep.append(name)
+            dirnames[:] = keep
+
+
+def check_root(arg):
+    p = Path(arg).resolve()
+    if p != SHARE_ROOT and SHARE_ROOT not in p.parents:
+        sys.exit(f"share-clean: {arg} is outside the share ({SHARE_ROOT})")
+    if (SHARE_ROOT / ".stversions") in (p, *p.parents):
+        sys.exit(f"share-clean: {arg} is inside .stversions")
+    if not p.is_dir():
+        sys.exit(f"share-clean: {arg} is not a directory")
+    return p
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="share-clean",
+        description="Remove rebuildable build output and caches from the share. Dry run unless --apply.")
+    ap.add_argument("paths", nargs="*", default=["."], help="where to look (default: the current directory)")
+    ap.add_argument("--venvs", action="store_true", help="also .venv directories (uv sync rebuilds them)")
+    ap.add_argument("--dist", action="store_true", help="also dist beside pyproject.toml, setup.py or package.json")
+    ap.add_argument("--build", action="store_true", help="also .build staging directories")
+    ap.add_argument("--all", action="store_true", help="all of the above")
+    ap.add_argument("--apply", action="store_true", help="remove; without it nothing changes")
+    opts = ap.parse_args(argv)
+    if opts.all:
+        opts.venvs = opts.dist = opts.build = True
+
+    roots = [check_root(a) for a in opts.paths]
+    tops, chosen, skipped = {}, [], []
+    for path, kind in find(roots, opts):
+        why = refusal(path, repo_top(path, tops))
+        rel = path.relative_to(SHARE_ROOT)
+        if why:
+            skipped.append((why, rel))
+        else:
+            chosen.append((kind, size_of(path), path, rel))
+
+    print("share-clean: " + ("removing" if opts.apply else "dry run, nothing is removed (add --apply)"))
+    failed = 0
+    for kind, size, path, rel in chosen:
+        if opts.apply:
+            try:
+                shutil.rmtree(path)
+            except OSError as e:
+                failed += 1
+                print(f"  FAILED    {kind:<8} {rel}: {e.strerror or e}")
+                continue
+        print(f"  {human(size):>10}  {kind:<8} {rel}")
+    if skipped:
+        print("kept:")
+        for why, rel in skipped:
+            print(f"  {why:<24} {rel}")
+    total = sum(s for _, s, _, _ in chosen)
+    verb = "removed" if opts.apply else "would remove"
+    print(f"{verb}: {len(chosen) - failed} directories, {human(total)}" + (f", {failed} failed" if failed else ""))
+    if chosen:
+        print("The deletes replicate to every node and the hub. Each node keeps them in"
+              " .stversions for its cleanout period, and the NAS snapshots hold them until they expire.")
+    if failed:
+        print("Some directories failed, usually for permissions. Run again with sudo.")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -66,6 +66,23 @@ and is ported verbatim; deviations are listed in the port's commit message.
   edit. Unprivileged callers cannot read the config and must get the
   conditional wording, never a guess.
 
+## share-clean
+
+- Usage: `share-clean [PATH ...] [--venvs] [--dist] [--build] [--all] [--apply]`.
+  PATH defaults to the current directory. Dry run unless `--apply`.
+- Default kinds: `target` beside a `pom.xml`, and `__pycache__`,
+  `.pytest_cache`, `.ruff_cache`, `.mypy_cache`. Opt-in: `.venv` (with a
+  `pyvenv.cfg`), `dist` (beside `pyproject.toml`, `setup.py`, `setup.cfg` or
+  `package.json`), `.build`.
+- Refuses a PATH outside the share or inside `.stversions` (exit 1 with a
+  message). Never follows a symlink, never descends into `.git`,
+  `.stversions` or `node_modules`, never descends into a chosen directory.
+- Keeps, and lists with the reason, a candidate that holds a tracked file,
+  that git does not ignore, or that is outside a git work tree. The
+  tracked-file check runs first.
+- Runs without root. Under sudo, git runs with `safe.directory=*`, read-only.
+- Exit 0 when nothing failed, 1 when a removal failed (usually permissions).
+
 ## The machine-consumed interfaces (must stay stable)
 
 - `data-disk init` invokes `sync-node marker --create --force`, tolerating

@@ -90,9 +90,9 @@ else
 fi
 
 # --- 3. Operator commands ------------------------------------------------------
-# Installed as a pair: data-disk imports platform_node.py.
+# data-disk imports platform_node.py; share-clean stands alone.
 log "Refresh operator commands"
-for f in platform_node.py data-disk; do
+for f in platform_node.py data-disk share-clean; do
     if cmp -s "${COMMON}/guest-bin/${f}" "/usr/local/bin/${f}"; then
         info "${f} current"
     elif ((DRY_RUN)); then
