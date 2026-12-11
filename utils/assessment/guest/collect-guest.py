@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Bump on every change: patch for a fix, minor for a new check, major with SCHEMA.
-COLLECTOR_VERSION = "1.1.1"
+COLLECTOR_VERSION = "1.2.0"
 SCHEMA = "tech-vm.assessment.guest/1"
 STATUSES = ("ok", "differs", "missing", "not-readable", "warn", "info", "error")
 
@@ -947,6 +947,56 @@ def s_network(b, r, ctx):
             b.add(sec, "hub port 22000", "warn", str(e))
 
 
+def _load_share_scan():
+    """guest/share_scan.py, loaded by path: the tests load this file by path
+    too, so the guest directory need not be on sys.path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("share_scan", HERE.parent / "share_scan.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# The gap or closure-plan step each share check relates to (G-02). Group and
+# ACLs are local, so a fresh data disk clears them. Mode bits replicate, so
+# their faults come back from the hub unless one node repairs them first.
+_LOCAL = "G-02: local, a fresh data disk clears it"
+_MODES = "G-02: replicates; sudo sync-node normalise on one node before the refresh"
+SHARE_NOTES = {
+    "wrong_group": _LOCAL, "dirs_not_2770": _MODES, "files_no_group_read": _MODES,
+    "files_no_group_rw": _MODES, "keys_no_group_read": _MODES,
+    "keys_world_access": "G-02, closure 4.1: keys to 0640 after the last refresh",
+    "world_writable": "G-45", "exec_mismatch": "G-02, closure 4.5",
+    "acl": _LOCAL + "; closure 1.5", "subuid_owner": _LOCAL,
+}
+
+
+def s_share(b, r, ctx):
+    """The permission model of the share (share_scan.py). Runs as the named
+    user, never through sudo: the scan is code from the group-writable share.
+    A directory the user cannot list shows under 'unreadable'."""
+    sec = "share"
+    if not ctx.get("unlocked"):
+        b.add(sec, "skipped", "not-readable", "data disk not unlocked")
+        return
+    import grp
+    try:
+        gid = grp.getgrnam("dsfxn").gr_gid
+    except KeyError:
+        b.add(sec, "group dsfxn", "missing", "no such group")
+        return
+    ss = _load_share_scan()
+    res = ss.scan(str(SHARE), gid)
+    t = res["totals"]
+    b.add(sec, "scan", "info",
+          f"{t['dirs']} directories, {t['files']} files, {t['symlinks']} symlinks in {res['elapsed_s']} s, "
+          f"as uid {res['uid']}", b.raw("share-scan.txt", "\n".join(ss.report_lines(res))))
+    for name, _ in ss.CHECKS:
+        n = res["faults"][name]["count"]
+        b.add(sec, name, "ok" if n == 0 else "warn", n, SHARE_NOTES.get(name))
+    b.add(sec, "key modes", "info", res["key_modes"] or "no keys")
+
+
 SECTIONS = {
     "build": s_build, "hardware": s_hardware, "os-disk": s_os_disk, "packages": s_packages,
     "installed-files": s_installed_files, "home-overlay": s_home_overlay, "shell": s_shell,
@@ -954,6 +1004,8 @@ SECTIONS = {
     "syncthing": s_syncthing, "ssh": s_ssh, "toolchain": s_toolchain, "samba": s_samba,
     "network": s_network,
 }
+# Run only when named: --share, or --sections share.
+OPTIONAL_SECTIONS = {"share": s_share}
 
 
 # -- output ----------------------------------------------------------------------
@@ -961,8 +1013,8 @@ def write_summary(b, meta):
     order = {"warn": 0, "differs": 1, "missing": 2, "error": 3, "not-readable": 4, "ok": 5, "info": 6}
     counts = {s: sum(1 for i in b.items if i["status"] == s) for s in STATUSES}
     lines = [f"Assessment bundle: {meta['host']} {meta['collected_at']}",
-             f"Collector {COLLECTOR_ID}",
-             f"Schema {SCHEMA}, master {meta['master']}, options {meta['options']}",
+             f"Collector {meta.get('collector_id', COLLECTOR_ID)}",
+             f"Schema {meta.get('schema', SCHEMA)}, master {meta['master']}, options {meta['options']}",
              "Counts: " + ", ".join(f"{k} {v}" for k, v in counts.items() if v), ""]
     lines.append("== Needs attention")
     for i in sorted(b.items, key=lambda i: (order[i["status"]], i["section"])):
@@ -991,9 +1043,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Read-only assessment collector for a tech-vm guest.")
     ap.add_argument("--network", action="store_true", help="also run network probes (GitHub ssh -T, hub port)")
     ap.add_argument("--out", help="bundle directory (default: <assessments>/<yyyymmdd>/<host>)")
-    ap.add_argument("--sections", help="comma list, default all: " + ",".join(SECTIONS))
+    ap.add_argument("--sections", help="comma list, default all: " + ",".join(SECTIONS)
+                    + "; optional: " + ",".join(OPTIONAL_SECTIONS))
+    ap.add_argument("--share", action="store_true",
+                    help="also scan the share's permission model (share_scan.py, seconds)")
     ap.add_argument("--no-sudo", action="store_true", help="never call sudo; root-only facts read not-readable")
     args = ap.parse_args(argv)
+    sections = {**SECTIONS, **OPTIONAL_SECTIONS}
 
     if not COMMON.is_dir():
         sys.exit(f"collect-guest: not inside a tech-vm checkout: {COMMON} is missing")
@@ -1007,11 +1063,13 @@ def main(argv=None):
     if out.exists() and any(out.iterdir()):
         out = out.with_name(out.name + now.strftime("-%H%M%S"))
     names = args.sections.split(",") if args.sections else list(SECTIONS)
-    unknown = [n for n in names if n not in SECTIONS]
+    if args.share and "share" not in names:
+        names.append("share")
+    unknown = [n for n in names if n not in sections]
     if unknown:
         sys.exit(f"collect-guest: unknown section(s): {', '.join(unknown)}")
-    # data-disk sets ctx['unlocked'], which node-local and ssh read.
-    if any(n in names for n in ("node-local", "ssh")) and "data-disk" not in names:
+    # data-disk sets ctx['unlocked'], which node-local, ssh and share read.
+    if any(n in names for n in ("node-local", "ssh", "share")) and "data-disk" not in names:
         names.insert(0, "data-disk")
 
     old_umask = os.umask(0o002)
@@ -1024,7 +1082,7 @@ def main(argv=None):
         for name in names:
             print(f"    {name}", flush=True)
             try:
-                SECTIONS[name](b, r, ctx)
+                sections[name](b, r, ctx)
             except Exception as e:  # noqa: BLE001 - one failed section must not lose the rest
                 b.add(name, "collector-error", "error", f"{type(e).__name__}: {e}")
         _, head, _ = r.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"])
