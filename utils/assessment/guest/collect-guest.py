@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Bump on every change: patch for a fix, minor for a new check, major with SCHEMA.
-COLLECTOR_VERSION = "1.1.0"
+COLLECTOR_VERSION = "1.1.1"
 SCHEMA = "tech-vm.assessment.guest/1"
 STATUSES = ("ok", "differs", "missing", "not-readable", "warn", "info", "error")
 
@@ -74,8 +74,9 @@ SSH_ALIASES = (
 )
 SSH_FIELDS = ("user", "hostname", "identityfile", "identitiesonly", "forwardagent",
               "proxyjump", "controlmaster", "controlpath", "controlpersist")
-# The cosng key is not in ssh-keys-sync yet (G-11); report its share copy too.
-EXTRA_SHARE_KEYS = ("02.clients/tb/security-keys/ssh/tb-linux-ssh/id_rsa",)
+# Share keys that ssh-keys-sync does not copy but the share holds. Empty since
+# the cosng key joined ssh-keys-sync (G-11).
+EXTRA_SHARE_KEYS = ()
 
 # Installed copies of repository files: (repository path under COMMON, installed path).
 INSTALLED_FILES = (
@@ -838,7 +839,9 @@ def s_ssh(b, r, ctx):
     keys_dir = home / ".ssh" / "keys"
     b.add(sec, "~/.ssh/keys", "ok" if keys_dir.is_dir() else "missing", "", "closure 1.4")
     sync_script = (COMMON / "payload" / "extra_home" / "bin" / "ssh-keys-sync").read_text()
-    share_keys = re.findall(r'^\s*"([^"]+/security-keys/[^"]+)"', sync_script, re.MULTILINE) + list(EXTRA_SHARE_KEYS)
+    # Each entry is a share path with an optional ":NAME" for the copy.
+    share_keys = re.findall(r'^\s*"([^":]+/security-keys/[^":]+)(?::[^"]*)?"', sync_script,
+                            re.MULTILINE) + list(EXTRA_SHARE_KEYS)
     if ctx.get("unlocked"):
         for k in share_keys:
             p = SHARE / k

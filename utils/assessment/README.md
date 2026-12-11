@@ -39,7 +39,7 @@ compared with the list after it.
 
 | Collector | Version |
 | --- | --- |
-| `guest/collect-guest.py` | 1.1.0 |
+| `guest/collect-guest.py` | 1.1.1 |
 | `windows/Collect-Host.ps1` | 1.1.0 |
 | `manifest/share-manifest.py` | 1.0.0 (`--version`, and line 1 of each manifest) |
 

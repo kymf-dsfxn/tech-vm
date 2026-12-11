@@ -218,10 +218,22 @@ install --directory --mode=0700 --owner="${NAMED_USER}" --group="${NAMED_USER}" 
 install -m 0600 -o "${NAMED_USER}" -g "${NAMED_USER}" \
     "${PAYLOAD_KEYS}/${NAMED_USER}.pub" \
     "/home/${NAMED_USER}/.ssh/authorized_keys"
-# Host aliases and tunnels. No secrets: IdentityFile paths point into the
-# encrypted share, so the config is inert until the data disk is unlocked.
+# Host aliases and tunnels, rendered from 00.host-config/common/ssh/
+# ssh_config.template. No secrets: IdentityFile paths name the copies that
+# ssh-keys-sync makes in ~/.ssh/keys at unlock, so the config is inert until
+# the data disk is unlocked.
 install -m 0600 -o "${NAMED_USER}" -g "${NAMED_USER}" \
     "${PAYLOAD_CFG}/config" "/home/${NAMED_USER}/.ssh/config"
+
+# No agent forwarding into the VM (D7, G-15). The VM has its own key copies,
+# and a forwarded agent offers keys that production systems log as wrong-key
+# attempts. sshd refuses it whatever the client asks, and VS Code asks by
+# default (remote.SSH.enableAgentForwarding). The file sorts before
+# 50-cloud-init.conf, and sshd keeps the first value it reads.
+install -d -m 0755 /etc/ssh/sshd_config.d
+printf '# tech-vm guest-install.sh (D7, G-15): the VM needs no forwarded agent.\nAllowAgentForwarding no\n' \
+    > /etc/ssh/sshd_config.d/20-dsfxn-no-agent-forwarding.conf
+chmod 0644 /etc/ssh/sshd_config.d/20-dsfxn-no-agent-forwarding.conf
 
 # --- Home directory overlay (from payload) -----------------------------------
 # Verbatim copy onto the named user's home (dotfiles, tool config, skills);

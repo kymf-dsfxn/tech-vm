@@ -48,6 +48,10 @@ machine:
   linked into the Liquibase library directory, and why no driver is bundled
   for Python.
 
+`03.host-windows` is not a build stage. It holds what each Windows host needs by
+hand: its SSH config, rendered from the same template as the guests', and the
+steps that keep the host's agent out of the VMs.
+
 `utils/assessment` holds read-only collectors for the guests and the Windows
 hosts. They compare a running estate with this repository and feed the gap
 assessments. Its README states the rules and the bundle format.

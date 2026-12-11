@@ -38,6 +38,21 @@ and is ported verbatim; deviations are listed in the port's commit message.
 - `unlock` then runs `~/bin/ssh-keys-sync` as the named user when it is
   executable. A failure warns and the unlock still succeeds.
 
+## ssh-keys-sync and the SSH config
+
+- `ssh-keys-sync` copies each `KEYS` entry from the share to `~/.ssh/keys` at
+  `0600`. An entry is a share-relative path with an optional `:NAME` for the
+  copy; without it the copy keeps the file name. Exit 1 when a key is absent
+  or unreadable. It never changes the share copy.
+- `~/.ssh/config` and `03.host-windows/ssh/config` are renderings of
+  `ssh/ssh_config.template` by `ssh/render-ssh-config.py`, never edited by
+  hand. `--check` exits 1 when a committed rendering is stale.
+- In both renderings the cosng block comes first, and every cosng host
+  resolves to `identitiesonly yes`, `forwardagent no` and one key. The guest
+  rendering names exactly the keys that `ssh-keys-sync` copies. ControlMaster
+  is in the guest rendering only. The VM blocks, with `forwardagent no`, are in
+  the Windows rendering only.
+
 ## sync-node
 
 - Commands: `identity | id | render | ensure | marker | status | gui |

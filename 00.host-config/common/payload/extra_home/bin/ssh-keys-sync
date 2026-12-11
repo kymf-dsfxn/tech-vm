@@ -19,12 +19,16 @@ set -euo pipefail
 DATA_ROOT="/srv/dsfxn"
 SHARE="${DATA_ROOT}/share"
 
-# Share-relative paths. ~/.ssh/config names each key by its file name under
-# ~/.ssh/keys, so a key added here also needs its IdentityFile line there.
+# Share-relative paths, each with an optional ":NAME" for the copy. Without it
+# the copy keeps the file name. ~/.ssh/config names each key by its name under
+# ~/.ssh/keys (00.host-config/common/ssh/ssh_config.template), so a key added
+# here also needs its IdentityFile line there. The cosng key gets its own name:
+# id_rsa is also an OpenSSH default name, and easy to mistake for the copy.
 KEYS=(
     "00.kymf/security-keys/ssh/kymf/kymf.disfixian-github.id_ed25519"
     "02.clients/qf/security-keys/ssh/qfree-git/id_eddsa.kym.farrell@q-free.com.openssh-private"
     "02.clients/tb/security-keys/ssh/tb-git/kymf.tb-github.id_ed25519"
+    "02.clients/tb/security-keys/ssh/tb-linux-ssh/id_rsa:e799118.cosng.id_rsa"
 )
 
 # HOME from the passwd entry, not the environment, so the copy lands in the
@@ -43,8 +47,11 @@ install -d -m 0700 "${USER_HOME}/.ssh" "${DEST}"
 
 rc=0
 for key in "${KEYS[@]}"; do
-    src="${SHARE}/${key}"
-    dst="${DEST}/${key##*/}"
+    rel="${key%%:*}"
+    name="${rel##*/}"
+    [[ "${key}" == *:* ]] && name="${key#*:}"
+    src="${SHARE}/${rel}"
+    dst="${DEST}/${name}"
     if [[ ! -e "${src}" ]]; then
         echo "    absent:     ${src}" >&2
         rc=1

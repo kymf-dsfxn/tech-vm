@@ -1,0 +1,100 @@
+@linux # Keys are per-node copies in ~/.ssh/keys, made from the share by
+@linux # ssh-keys-sync at `data-disk unlock`. Never point IdentityFile into the share.
+@windows # Copy to C:\Users\<USERNAME>\.ssh\config. The keys live on the local disk in
+@windows # C:\local-data\k-data\node\security-keys\ssh, never on S:, which is
+@windows # absent while the VM is locked or off (03.host-windows/README.md).
+
+# cosng (Tieto bank): offer only the registered key, never agent keys.
+# IdentitiesOnly stops the agent keys being offered and rejected (IT incidents).
+# This block must come before any other cosng block: ssh uses the first value.
+# The ProxyJump hop reads this file too, so ssh.cosng.net gets these settings
+# even when -J is given on the command line.
+Host ssh.cosng.net cosng-tunnel *.unix.cosng.net
+    User e799118
+    IdentityFile {key:e799118.cosng.id_rsa}
+    IdentitiesOnly yes
+    ForwardAgent no
+
+Host *.unix.cosng.net
+    ProxyJump ssh.cosng.net
+
+@linux # One connection per host serves all ssh and scp commands for 30 minutes after
+@linux # the last one closes, so the jump host password and the key passphrase are
+@linux # asked once. 'ssh -O exit <host>' closes a connection at once. Windows
+@linux # OpenSSH has no ControlMaster, so the host rendering leaves this out.
+@linux Host alp-aca-mic30.unix.cosng.net dapmicos01x.unix.cosng.net
+@linux     ControlMaster auto
+@linux     ControlPath ~/.ssh/cm-%C
+@linux     ControlPersist 30m
+@linux
+@windows # The VMs. No agent forwarding (D7): the VMs hold their own key copies, and
+@windows # a forwarded agent offers keys that production systems log as wrong-key
+@windows # attempts. VS Code asks for forwarding itself, so also set
+@windows # remote.SSH.enableAgentForwarding to false. The VMs refuse it in any case.
+@windows Host 10.66.81.101 10.66.82.102 10.66.83.103
+@windows     User kymf
+@windows     IdentityFile {key:kymf.disfixian-dev.id_ed25519}
+@windows     IdentitiesOnly yes
+@windows     ForwardAgent no
+@windows
+# Repos for dsfxn
+Host github-dsfxn
+    HostName github.com
+    User git
+    IdentityFile {key:kymf.disfixian-github.id_ed25519}
+    IdentitiesOnly yes
+
+# Repo qfree
+Host github-qf
+    HostName github.com
+    User git
+    IdentityFile {key:id_eddsa.kym.farrell@q-free.com.openssh-private}
+    IdentitiesOnly yes
+
+# Repo tieto
+Host github-tb
+    HostName github.com
+    User git
+    IdentityFile {key:kymf.tb-github.id_ed25519}
+    IdentitiesOnly yes
+
+# Tunnels: SOCKS and fixed forwards. Run: ssh cosng-tunnel
+Host cosng-tunnel
+    # Key, IdentitiesOnly and ForwardAgent: see the cosng block at the top.
+    HostName ssh.cosng.net
+
+    # SOCKS proxy
+    DynamicForward 127.0.0.1:12345
+
+    # Sybase ASE DEV
+    LocalForward 127.0.0.1:44103 dat-aca-r-syb02.unix.cosng.net:4103
+
+    # Sybase IQ DEV
+    LocalForward 127.0.0.1:44110 dat-dbi-r-syb01.unix.cosng.net:4110
+
+    # Postgres DEV (non-pci)
+    LocalForward 127.0.0.1:46500 pg-dbn-r-c02.unix.cosng.net:6500
+
+    # Postgres DEV (pci)
+    LocalForward 127.0.0.1:46501 pg-dbi-r-c02.unix.cosng.net:6500
+
+    # BigData: ports and IP literals as on 0020, the reference (D6). Whether
+    # the jump host resolves the names instead is still to test (G-12); the
+    # name of each target is in its comment.
+    # BigData Sybase IQ (dapmicos01x.unix.cosng.net)
+    LocalForward 127.0.0.1:49334 153.110.116.142:49334
+
+    # BigData Sybase ASE (dapmicos01x.unix.cosng.net)
+    LocalForward 127.0.0.1:4266 153.110.116.142:4266
+
+    # BigData Postgres (alp-aca-mic30.unix.cosng.net)
+    LocalForward 127.0.0.1:46502 153.110.176.103:6500
+
+    # Reliability
+    ExitOnForwardFailure yes
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+
+    # Prevent interactive session
+    RequestTTY no
+    SessionType none

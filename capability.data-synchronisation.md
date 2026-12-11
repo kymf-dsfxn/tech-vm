@@ -317,6 +317,18 @@ copies. `data-disk unlock` runs `ssh-keys-sync` as the named user; run it by
 hand after a key changes in the share. The same `0640` rule applies to every
 other private key in the share, such as DNS update keys.
 
+A key list entry can name its copy: the cosng key `tb-linux-ssh/id_rsa` is
+copied as `e799118.cosng.id_rsa`, because `id_rsa` is also an OpenSSH default
+name. `~/.ssh/config` is rendered from
+`00.host-config/common/ssh/ssh_config.template`, which also renders the
+Windows hosts' config (`03.host-windows/ssh/config`). A test checks that the
+guest rendering names exactly the keys that `ssh-keys-sync` copies.
+
+The VMs refuse agent forwarding (`AllowAgentForwarding no` in
+`/etc/ssh/sshd_config.d/20-dsfxn-no-agent-forwarding.conf`). They read their
+own copies, and a forwarded agent offers keys that production systems log as
+wrong-key attempts.
+
 ## Node bring-up
 
 ```sh
