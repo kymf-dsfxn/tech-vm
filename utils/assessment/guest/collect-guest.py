@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Bump on every change: patch for a fix, minor for a new check, major with SCHEMA.
-COLLECTOR_VERSION = "1.2.2"
+COLLECTOR_VERSION = "1.2.3"
 SCHEMA = "tech-vm.assessment.guest/1"
 STATUSES = ("ok", "differs", "missing", "not-readable", "warn", "info", "error")
 
@@ -371,13 +371,22 @@ def s_hardware(b, r, ctx):
     b.add(sec, "block-devices", "info", b.raw("lsblk.txt", out))
 
 
+def disk_usage(st):
+    """Size, used, available and use% as df reports them. Used is what files
+    hold (blocks - bfree): the root reserve (5% on ext4) is not use. Before
+    1.2.3, used was blocks - bavail, which counted the reserve as used."""
+    total = st.f_blocks * st.f_frsize
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    avail = st.f_bavail * st.f_frsize
+    pct = round(100 * used / (used + avail)) if used + avail else 0
+    return total, used, avail, pct
+
+
 def s_os_disk(b, r, ctx):
     sec = "os-disk"
-    st = os.statvfs("/")
-    total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
-    used_pct = round(100 * (total - free) / total)
+    total, used, free, used_pct = disk_usage(os.statvfs("/"))
     b.add(sec, "root-usage", "warn" if used_pct > 75 else "ok",
-          f"{used_pct}% used, {gib(total - free)} of {gib(total)}, {gib(free)} free", "G-21")
+          f"{used_pct}% used, {gib(used)} of {gib(total)}, {gib(free)} free", "G-21")
     swap = Path("/swap.img")
     _, swapon, _ = r.run(["swapon", "--show", "--noheadings"])
     if swap.exists():

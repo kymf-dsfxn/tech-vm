@@ -135,5 +135,18 @@ class Toolchain(unittest.TestCase):
         self.assertEqual(status["claude"][0], "missing")
 
 
+class DiskUsage(unittest.TestCase):
+    def test_root_reserve_is_not_counted_as_used(self):
+        from types import SimpleNamespace
+        # The canary's root: 62 GiB, 3.2 GiB used, 5% reserved.
+        gib = 1 << 30
+        blocks, bfree = 62 * gib // 4096, (62 - 3.2) * gib // 4096
+        bavail = bfree - int(0.05 * blocks)
+        st = SimpleNamespace(f_frsize=4096, f_blocks=blocks, f_bfree=int(bfree), f_bavail=int(bavail))
+        _, used, avail, pct = cg.disk_usage(st)
+        self.assertAlmostEqual(used / gib, 3.2, places=2)
+        self.assertEqual(pct, round(100 * used / (used + avail)))
+
+
 if __name__ == "__main__":
     unittest.main()
