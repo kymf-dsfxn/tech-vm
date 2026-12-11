@@ -11,6 +11,10 @@ recipe.
 | `guest/collect-guest.py` | each Ubuntu guest, as the named user | build identity, OS disk use, packages, installed and home files against the master, shell environment, data disk and node-local state, podman, Syncthing (REST, read-only), SSH, toolchain, Samba |
 | `windows/Collect-Host.ps1` | each Windows laptop | CPU core classes, power and virtualisation settings, free space, VMware Workstation and `vmnet8`, the VM inventory with real and nominal disk sizes, ISOs, the SSH setup and agent use |
 
+`manifest/share-manifest.py` is not a collector. It is the content check of
+the VM total refresh: a list of every file in the share before the refresh,
+compared with the list after it.
+
 ## Rules
 
 1. Read-only. A collector changes nothing. The guest collector uses `sudo -n`
@@ -37,6 +41,7 @@ recipe.
 | --- | --- |
 | `guest/collect-guest.py` | 1.1.0 |
 | `windows/Collect-Host.ps1` | 1.1.0 |
+| `manifest/share-manifest.py` | 1.0.0 (`--version`, and line 1 of each manifest) |
 
 A copy that prints an older version, or the same version with a different
 hash, is stale. `Collect-Host.ps1` compares itself with the share copy on
@@ -67,6 +72,19 @@ Copy it into `wd.virtual-machines\assessments\<yyyymmdd>\` beside the guest
 bundles. An elevated run adds BitLocker, Defender and, on some builds, the
 power-throttling list.
 
+Share manifest, on a guest, as the named user (no root without `--hash`):
+
+```bash
+M=/srv/dsfxn/share/10.dev/10.repos/gh-dsfxn/tech-vm/utils/assessment/manifest/share-manifest.py
+$M make --root /srv/dsfxn/share --out manifest.pre.txt
+$M diff manifest.pre.txt manifest.post.txt --since 2026-12-11T10:00:00Z
+```
+
+`make` takes about 6 seconds for 190,000 files. `--hash` reads every file and
+takes as long as reading the whole share. `diff` exits 0 when nothing needs an
+answer. Every file only in the old manifest needs one, and so does every file
+in the new manifest that changed before `--since`.
+
 ## The bundle
 
 ```text
@@ -89,7 +107,8 @@ python3 -m unittest discover utils/assessment/tests
 ```
 
 The tests cover the mask, the secret scan, the `/etc/gitconfig` comparison
-and the summary order. `Collect-Host.ps1` parses cleanly and passes
+and the summary order, and for `share-manifest.py` the ignore rules, the
+skipped entries, odd file names and the diff sections. `Collect-Host.ps1` parses cleanly and passes
 PSScriptAnalyzer 1.22 at warning level, apart from `Write-Host` for console
 progress. A Linux PowerShell container proves that a failed section does not
 stop the run. Its first run on a real Windows host is its real test.

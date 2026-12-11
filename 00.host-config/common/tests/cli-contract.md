@@ -37,8 +37,10 @@ and is ported verbatim; deviations are listed in the port's commit message.
 ## sync-node
 
 - Commands: `identity | id | render | ensure | marker | status | gui |
-  normalise`; options `--force`, `--quiet`, `--create` (marker), `--check`
-  (normalise), `--brief` (status), `-h/--help`.
+  normalise | verify | folder-type`, and `identity export | identity import`;
+  options `--force`, `--quiet`, `--create` (marker), `--check` (normalise,
+  identity export), `--brief` (status), `--progress` (verify), `--out FILE`
+  (identity export), `-h/--help`. A command that takes no argument refuses one.
 - `status`, `gui` and `marker` (report mode) run without root. `id` refuses
   without root (identity behind 0700), and never says "no identity" to an
   unprivileged caller: that would send the operator to `identity`.
@@ -65,6 +67,35 @@ and is ported verbatim; deviations are listed in the port's commit message.
   (`render` will not overwrite), and the row must say so instead of naming an
   edit. Unprivileged callers cannot read the config and must get the
   conditional wording, never a guess.
+
+### sync-node refresh commands (vm-gaps-2, procedure 03)
+
+- `verify`, `identity export --out`, `identity import` and `folder-type` need
+  root. `identity export --check FILE` does not.
+- `verify` rescans, waits for idle, then passes only when: state `idle`; no
+  local need; no pull errors, folder errors or folder error text; no
+  receive-only changed items; the hub connected; the hub's completion 100 with
+  need items 0, need deletes 0 and remote state `valid`. Exit 0 only on a pass.
+  The hub is the one device with `introducer="true"` in the config; none or
+  two is an error. `--progress` only reports: no rescan, no wait, no walk.
+  verify changes nothing but the rescan.
+- The identity bundle holds `cert.pem`, `key.pem` and `config.xml`, plus
+  `https-cert.pem` and `https-key.pem` when present, and a manifest with each
+  file's SHA-256 and the device ID. Never the index database. Encrypted with
+  `openssl enc -aes-256-cbc -pbkdf2 -iter 600000`; the passphrase (12
+  characters or more) goes through a pipe, never argv or the environment.
+- `identity export` refuses to replace FILE without `--force`, refuses when
+  cert.pem does not give the daemon's device ID, and reads the written file
+  back before it reports success.
+- `identity import` refuses, and writes nothing, unless: the disk is mounted;
+  the share holds the bundle config's marker and nothing else; the state
+  directory is empty; the service is not active. No option overrides this. It
+  writes the files `0600 stsync:dsfxn`, sets the folder to `receiveonly`
+  (only that attribute changes), and never starts the service. A device ID
+  that differs after the write is an error.
+- `folder-type sendreceive` refuses unless the folder is idle, needs nothing
+  and has no locally changed items; `--force` overrides. The type is changed
+  through the REST API and read back.
 
 ## share-clean
 

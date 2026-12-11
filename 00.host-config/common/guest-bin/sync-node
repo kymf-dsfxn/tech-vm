@@ -4,6 +4,7 @@
 # disk. Sibling of data-disk: that one owns the disk, this one the replication.
 #
 #   identity / id / render / ensure / marker / status / gui / normalise
+#   verify / identity export / identity import / folder-type   (the refresh)
 #
 # Identity, config and index database live on the encrypted disk; the ISO
 # carries only the template. Three rules carry the safety of the design:
@@ -18,6 +19,8 @@
 # written/installed by guest-install.sh.
 # =============================================================================
 
+import datetime
+import getpass
 import json
 import os
 import secrets
@@ -26,6 +29,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -67,6 +71,18 @@ FORCE = False
 MARKER_CREATE = False
 CHECK = False
 BRIEF = False
+PROGRESS = False
+OUT = None
+ARGS = []
+
+# verify: how long to wait for the folder to go idle after the scan. A full
+# scan of the share takes about 7 minutes; the wait covers pulls that the scan
+# starts as well.
+VERIFY_WAIT_S = 2 * 3600
+VERIFY_POLL_S = 5
+SCAN_TIMEOUT_S = 3600
+# The identity bundle passphrase: at least this long.
+PASSPHRASE_MIN = 12
 
 # How many paths normalise lists per fault before it only counts.
 NORMALISE_LIST_LIMIT = 50
@@ -96,6 +112,7 @@ def usage(stream=None):
     print(f"""sync-node - Syncthing lifecycle for the platform share (namespace {NAMESPACE})
 
 Usage: sync-node <command> [--force] [--quiet] [--create] [--check] [--brief]
+                 [--progress] [--out FILE]
 
 Commands:
   identity  Create the device key and certificate on the encrypted disk. One
@@ -127,6 +144,32 @@ Commands:
             (git objects and private keys excepted). Lists files that cannot
             sync because they lack group read. --check reports and changes
             nothing, and exits 1 when anything needs repair. Needs root.
+
+Refresh commands (vm-gaps-2, procedure 03). All need root:
+  verify    Prove that the hub holds everything this node holds. Rescans the
+            folder, waits until it is idle and the hub needs nothing from it,
+            then checks: state idle, no local need, no pull or folder errors,
+            no locally changed items, the hub connected, and the hub at 100%
+            with nothing to pull or delete.
+            Lists the ignored paths present on this node. Exits 0 only on a
+            pass. --progress skips the rescan, the wait and the listing, and
+            only reports, for watching a resync.
+  identity export --out FILE
+            Write this node's identity bundle: cert.pem, key.pem, config.xml
+            and the two https files, never the index database. Encrypted with
+            a passphrase that it asks for. Refuses to replace FILE without
+            --force. Reads the bundle back before it reports success.
+  identity export --check FILE
+            Decrypt a bundle, check it, and list its files and device ID.
+  identity import FILE
+            Put a bundle onto a new data disk. Refuses unless the disk is
+            unlocked, the share holds the marker and nothing else, the state
+            directory is empty and the service is stopped. Sets the folder to
+            receiveonly, and never starts the service.
+  folder-type receiveonly|sendreceive
+            Change the folder type through the daemon, then read it back.
+            sendreceive refuses while the folder is not idle, still needs
+            items, or holds locally changed items, unless --force.
 
 The disk must be unlocked first: sudo data-disk unlock""", file=stream)
 
@@ -263,9 +306,10 @@ def api_address():
     return f"{host}:{port}"
 
 
-def api_get(path):
-    """GET a REST endpoint as JSON, or None when the daemon, the config or the
-    key is unavailable. Needs root: the API key is in the 0600 config."""
+def api_request(path, method="GET", body=None, timeout=3):
+    """Call a REST endpoint and return its JSON ({} for an empty body), or
+    None when the daemon, the config or the key is unavailable, or the call
+    fails. Needs root: the API key is in the 0600 config."""
     try:
         root = ET.parse(SYNC_CONFIG).getroot()
     except (OSError, ET.ParseError):
@@ -278,12 +322,29 @@ def api_get(path):
     url = f"{'https' if tls else 'http'}://{api_address()}{path}"
     # The certificate is the node's own self-signed one; this is loopback.
     context = ssl._create_unverified_context() if tls else None
-    request = urllib.request.Request(url, headers={"X-API-Key": key.strip()})
+    headers = {"X-API-Key": key.strip()}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    elif method != "GET":
+        data = b""
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=3, context=context) as response:
-            return json.load(response)
-    except (OSError, ValueError):
+        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+            raw = response.read()
+    except OSError:
         return None
+    if not raw.strip():
+        return {}
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def api_get(path):
+    return api_request(path)
 
 
 def folder_status():
@@ -761,14 +822,309 @@ def cmd_normalise():
     return 1 if failed else 0
 
 
+# -- verify ---------------------------------------------------------------------
+
+def _hub():
+    hub = pn.hub_device(SYNC_CONFIG)
+    if hub is None:
+        die("the config names no single hub (one device with introducer=\"true\")")
+    return hub
+
+
+def _require_daemon():
+    if not have_config():
+        die("no config on this node. Nothing to check")
+    if api_get("/rest/system/version") is None:
+        die(f"the Syncthing API does not answer on {api_address()}.\n"
+            f"       Is {SYNC_SERVICE} running? sudo systemctl status {SYNC_SERVICE}")
+
+
+def _wait_settled(folder, hub_id):
+    """Poll until the folder is idle and the hub needs nothing from this node,
+    or the folder is in error, the hub is not connected, or the wait runs out.
+    A rescan that finds changes leaves the hub to pull them after the folder
+    is already idle, so idle alone is not the end of the wait."""
+    deadline = time.monotonic() + VERIFY_WAIT_S
+    last = None
+    while True:
+        status = folder_status() or {}
+        state = status.get("state")
+        completion = api_get(f"/rest/db/completion?folder={folder}&device={hub_id}") or {}
+        hub_need = completion.get("needItems", 0) + completion.get("needDeletes", 0)
+        now = (state, hub_need)
+        if now != last:
+            info(f"folder {state}, the hub needs {hub_need} items")
+            last = now
+        link = ((api_get("/rest/system/connections") or {}).get("connections") or {}).get(hub_id) or {}
+        if state == "error" or not link.get("connected") or time.monotonic() > deadline:
+            return
+        if state == "idle" and hub_need == 0:
+            return
+        time.sleep(VERIFY_POLL_S)
+
+
+def cmd_verify():
+    require_root("verify")
+    require_mount()
+    _require_daemon()
+    folder = folder_id()
+    hub_id, hub_name = _hub()
+
+    if not PROGRESS:
+        log(f"Rescan folder {folder}. A full scan takes several minutes")
+        if api_request(f"/rest/db/scan?folder={folder}", method="POST",
+                       timeout=SCAN_TIMEOUT_S) is None:
+            warn("the scan call did not complete. Waiting for idle anyway")
+        log("Wait for the folder to go idle and the hub to catch up")
+        _wait_settled(folder, hub_id)
+
+    status = folder_status()
+    errors = (api_get(f"/rest/folder/errors?folder={folder}") or {}).get("errors") or []
+    connections = api_get("/rest/system/connections")
+    completion = api_get(f"/rest/db/completion?folder={folder}&device={hub_id}")
+    checks = pn.verify_checks(status, errors, connections, completion, hub_id)
+
+    log(f"Folder {folder} against the hub {hub_name} ({hub_id[:7]})")
+    for name, ok, detail in checks:
+        print(f"  {'pass' if ok else 'FAIL':<5} {name:<22} {detail}")
+    if status:
+        print(f"  {'':<5} {'local and global':<22} local {status.get('localFiles', 0)} files "
+              f"{status.get('localBytes', 0)} bytes, global {status.get('globalFiles', 0)} files "
+              f"{status.get('globalBytes', 0)} bytes")
+    for entry in errors[:5]:
+        print(f"  {'':<5} {entry.get('path', '?')}: {entry.get('error', '?')}")
+
+    if not PROGRESS:
+        rules = pn.compile_ignores(
+            (api_get(f"/rest/db/ignores?folder={folder}") or {}).get("expanded"))
+        present = pn.ignored_present(SHARE_DIR, rules)
+        log(f"Ignored paths present on this node: {len(present)}. They do not sync")
+        for path, size in present[:NORMALISE_LIST_LIMIT]:
+            print(f"      {size:>14,}  {path}")
+        if len(present) > NORMALISE_LIST_LIMIT:
+            print(f"      ... and {len(present) - NORMALISE_LIST_LIMIT} more")
+
+    passed = all(ok for _, ok, _ in checks)
+    log("verify: PASS" if passed else "verify: FAIL")
+    return 0 if passed else 1
+
+
+# -- identity export and import -------------------------------------------------
+
+def _ask_passphrase(confirm):
+    phrase = getpass.getpass("Bundle passphrase: ")
+    if confirm:
+        if len(phrase) < PASSPHRASE_MIN:
+            die(f"the passphrase needs at least {PASSPHRASE_MIN} characters")
+        if getpass.getpass("Repeat it: ") != phrase:
+            die("the two passphrases differ")
+    return phrase
+
+
+def _read_bundle(path, passphrase):
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        die(f"cannot read {path}: {exc}")
+    try:
+        return pn.identity_bundle_unpack(pn.openssl_crypt(data, passphrase, decrypt=True))
+    except pn.IdentityBundleError as exc:
+        die(f"{path}: {exc}")
+
+
+def _print_bundle(files, manifest):
+    info(f"device ID  {manifest.get('device_id')}")
+    info(f"from host  {manifest.get('host', '?')}, created {manifest.get('created', '?')}")
+    for name in pn.IDENTITY_FILES:
+        if name in files:
+            info(f"  {name:<16} {len(files[name]):>7} bytes  sha256 {manifest['files'][name][:12]}")
+        else:
+            info(f"  {name:<16} absent")
+
+
+def cmd_identity_export():
+    if CHECK:
+        if len(ARGS) != 2:
+            die("usage: sync-node identity export --check FILE")
+        path = ARGS[1]
+        files, manifest = _read_bundle(path, _ask_passphrase(confirm=False))
+        log(f"{path}: a valid identity bundle, {len(files)} files")
+        _print_bundle(files, manifest)
+        if state_readable() and is_mounted() and have_identity():
+            here = device_id()
+            info("matches this node" if here == manifest.get("device_id")
+                 else f"this node is {here}, a different device")
+        return 0
+
+    require_root("identity export")
+    require_mount()
+    if not OUT or len(ARGS) != 1:
+        die("usage: sync-node identity export --out FILE")
+    if not (have_identity() and have_config()):
+        die("this node has no identity or no config to export")
+    if os.path.exists(OUT) and not FORCE:
+        die(f"{OUT} exists. Use another name, or --force to replace it")
+
+    files = {}
+    for name in pn.IDENTITY_FILES:
+        try:
+            with open(f"{SYNC_HOME}/{name}", "rb") as handle:
+                files[name] = handle.read()
+        except FileNotFoundError:
+            if name in pn.IDENTITY_REQUIRED:
+                die(f"{SYNC_HOME}/{name} is missing")
+            warn(f"{name} is absent and is left out. Syncthing creates it at start")
+    meta = {"host": socket.gethostname(),
+            "created": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    try:
+        tar = pn.identity_bundle_pack(files, meta)
+    except pn.IdentityBundleError as exc:
+        die(str(exc))
+    if pn.device_id_from_cert(files["cert.pem"].decode("ascii")) != device_id():
+        die("cert.pem does not give the device ID that Syncthing reports. Not exported")
+
+    passphrase = _ask_passphrase(confirm=True)
+    try:
+        sealed = pn.openssl_crypt(tar, passphrase)
+    except pn.IdentityBundleError as exc:
+        die(str(exc))
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if FORCE else os.O_EXCL)
+    fd = os.open(OUT, flags, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(sealed)
+
+    # Read back what is on disk, with the same passphrase, before saying yes.
+    files_back, manifest = _read_bundle(OUT, passphrase)
+    if files_back != files:
+        die(f"{OUT} does not read back as written. Do not rely on it")
+    log(f"Identity bundle written and read back: {OUT}")
+    _print_bundle(files_back, manifest)
+    info("It holds the private key. Keep it with the keep bundle and delete it after")
+    info("the refresh (procedure 03, Part 5).")
+    return 0
+
+
+def _write_state_file(name, content):
+    final = f"{SYNC_HOME}/{name}"
+    temp = f"{final}.import"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(content)
+    run_or_exit(["chown", f"{SYNC_USER}:{PLATFORM_GROUP}", temp])
+    os.chmod(temp, 0o600)
+    os.replace(temp, final)
+
+
+def cmd_identity_import():
+    require_root("identity import")
+    if len(ARGS) != 2:
+        die("usage: sync-node identity import FILE")
+    path = ARGS[1]
+    files, manifest = _read_bundle(path, _ask_passphrase(confirm=False))
+    log(f"{path}: a valid identity bundle for {manifest['device_id']}")
+
+    folder = pn.folder_id(None, SYNC_TEMPLATE)
+    config_text = files["config.xml"].decode("utf-8")
+    marker = pn.folder_marker(config_text, folder)
+    if not marker:
+        die(f"the bundle's config holds no folder {folder} with a markerName")
+
+    mounted = is_mounted()
+    facts = {
+        "mounted": mounted,
+        "marker": marker,
+        "share_entries": os.listdir(SHARE_DIR) if mounted and os.path.isdir(SHARE_DIR) else None,
+        "state_entries": os.listdir(SYNC_HOME) if os.path.isdir(SYNC_HOME) else [],
+        "service": capture(["systemctl", "is-active", SYNC_SERVICE]),
+    }
+    reasons = pn.import_refusals(facts)
+    if reasons:
+        die("identity import refused, nothing written:\n"
+            + "\n".join(f"       - {r}" for r in reasons))
+
+    try:
+        files["config.xml"] = pn.set_folder_type(config_text, folder, "receiveonly").encode("utf-8")
+    except ValueError as exc:
+        die(f"cannot set the folder to receiveonly: {exc}")
+
+    ensure_node_state()
+    for name in sorted(files):
+        _write_state_file(name, files[name])
+    here = device_id()
+    if here != manifest["device_id"]:
+        die(f"Syncthing reports {here or 'no device ID'}, the bundle {manifest['device_id']}.\n"
+            "       Do not start the service. Examine the state directory")
+    log(f"Identity imported: {here}")
+    info(f"{len(files)} files in {SYNC_HOME}, owner {SYNC_USER}, mode 0600")
+    info(f"Folder {folder} set to receiveonly. The service was not started.")
+    info("Next: seed .stignore (procedure 03, step 3.5), then start the service")
+    return 0
+
+
+def cmd_identity_dispatch():
+    sub = ARGS[0] if ARGS else ""
+    if sub == "":
+        return cmd_identity()
+    if sub == "export":
+        return cmd_identity_export()
+    if sub == "import":
+        return cmd_identity_import()
+    die(f"Unknown identity command: {sub}. Use export or import")
+
+
+# -- folder-type -------------------------------------------------------------------
+
+def cmd_folder_type():
+    require_root("folder-type")
+    require_mount()
+    if len(ARGS) != 1 or ARGS[0] not in ("receiveonly", "sendreceive"):
+        die("usage: sync-node folder-type receiveonly|sendreceive")
+    target = ARGS[0]
+    _require_daemon()
+    folder = folder_id()
+    current = (api_get(f"/rest/config/folders/{folder}") or {}).get("type")
+    if current is None:
+        die(f"the daemon does not answer for folder {folder}")
+    if current == target:
+        info(f"folder {folder} is already {target}")
+        return 0
+    if target == "sendreceive":
+        reasons = pn.sendreceive_refusals(folder_status())
+        if reasons and not FORCE:
+            die("sendreceive refused. Local changes would go to every peer:\n"
+                + "\n".join(f"       - {r}" for r in reasons)
+                + "\n       --force overrides this")
+        for reason in reasons:
+            warn(f"--force: {reason}")
+    if api_request(f"/rest/config/folders/{folder}", method="PATCH",
+                   body={"type": target}, timeout=30) is None:
+        die("the daemon refused the change")
+    readback = (api_get(f"/rest/config/folders/{folder}") or {}).get("type")
+    if readback != target:
+        die(f"the daemon reads back {readback}, not {target}")
+    log(f"Folder {folder}: {current} -> {readback}, read back from the daemon")
+    return 0
+
+
 # -- Dispatch -------------------------------------------------------------------
 
 def main(argv):
-    global QUIET, FORCE, MARKER_CREATE, CHECK, BRIEF
+    global QUIET, FORCE, MARKER_CREATE, CHECK, BRIEF, PROGRESS, OUT
 
     command = argv[0] if argv else ""
-    for option in argv[1:]:
-        if option == "--force":
+    rest = list(argv[1:])
+    while rest:
+        option = rest.pop(0)
+        if not option.startswith("-"):
+            ARGS.append(option)
+        elif option == "--out":
+            if not rest:
+                die("--out needs a file name")
+            OUT = rest.pop(0)
+        elif option == "--progress":
+            PROGRESS = True
+        elif option == "--force":
             FORCE = True
         elif option == "--quiet":
             QUIET = True
@@ -784,8 +1140,10 @@ def main(argv):
         else:
             die(f"Unknown option: {option}")
 
+    if ARGS and command not in ("identity", "folder-type"):
+        die(f"{command} takes no argument: {ARGS[0]}")
     commands = {
-        "identity": cmd_identity,
+        "identity": cmd_identity_dispatch,
         "id": cmd_id,
         "render": cmd_render,
         "ensure": cmd_ensure,
@@ -793,6 +1151,8 @@ def main(argv):
         "status": cmd_status,
         "gui": cmd_gui,
         "normalise": cmd_normalise,
+        "verify": cmd_verify,
+        "folder-type": cmd_folder_type,
     }
     if command in ("", "-h", "--help", "help"):
         usage()

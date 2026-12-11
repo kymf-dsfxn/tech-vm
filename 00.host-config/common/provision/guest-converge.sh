@@ -14,7 +14,8 @@
 #      between two section headers, with the payload read from this checkout
 #      instead of /opt/vm-init/extra_tgz. One source of truth: when a stanza
 #      changes in guest-install.sh, converge changes with it.
-#   3. Refreshes the operator commands (data-disk, platform_node.py).
+#   3. Refreshes the operator commands (platform_node.py, data-disk,
+#      sync-node, share-clean).
 #   4. Records the converge in /etc/image-build-manifest.json.
 # Config files owned by the operator or hand-edited are never touched.
 #
@@ -90,9 +91,11 @@ else
 fi
 
 # --- 3. Operator commands ------------------------------------------------------
-# data-disk imports platform_node.py; share-clean stands alone.
+# data-disk and sync-node import platform_node.py, so the three go together;
+# share-clean stands alone. sync-node is here for the refresh (vm-gaps-2,
+# procedure 03): its Part 1 runs verify and identity export on the OLD VM.
 log "Refresh operator commands"
-for f in platform_node.py data-disk share-clean; do
+for f in platform_node.py data-disk sync-node share-clean; do
     if cmp -s "${COMMON}/guest-bin/${f}" "/usr/local/bin/${f}"; then
         info "${f} current"
     elif ((DRY_RUN)); then
