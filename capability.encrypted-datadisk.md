@@ -35,6 +35,12 @@ the sparse data vmdk only grows, and freed space inside LUKS stays allocated
 on the host. A total refresh, which creates a new data disk, is the way to
 shrink it.
 
+For the same reason, ext4's own metadata costs host disk from the first
+mount: its inode tables and journal are written through LUKS. `init` formats
+with one inode per 64 KiB instead of the default one per 16 KiB. On a
+512 GB disk that is 8.4 M inodes and 2 GiB of tables instead of 33.5 M and
+8 GiB. 0020 used 0.85 M inodes in December 2026.
+
 ## Never unlocked at boot
 
 Three installation choices enforce this, all made by `guest-install.sh`:

@@ -63,6 +63,13 @@ NODE_LOCAL_MODE = "00755"
 # and return no space, so the vmdk only grows and a refresh shrinks it.
 LUKS_OPEN_OPTIONS = []
 
+# One inode per 64 KiB, not the ext4 default of one per 16 KiB. Every inode
+# table block is written through LUKS, so it costs real host disk in the
+# sparse vmdk: the default gives 8 GiB of tables on a 512 GB disk. One per
+# 64 KiB gives 8.4 M inodes there, ten times what 0020 used in 2026-12
+# (0.85 M), and 2 GiB of tables. The Phase 4 rehearsal measured the cost.
+MKFS_OPTIONS = ["-i", "65536"]
+
 NAMED_USER = _D["named_user"]
 
 # Services that consume the data root: `unlock` starts them, `lock` stops them
@@ -532,7 +539,7 @@ def cmd_init():
     run_or_exit(["cryptsetup", "open", *LUKS_OPEN_OPTIONS, DATA_PART, DATA_LUKS_NAME])
 
     log(f"Create the filesystem on {DATA_MAPPER}")
-    run_or_exit(["mkfs.ext4", "-F", "-L", DATA_LUKS_NAME, DATA_MAPPER])
+    run_or_exit(["mkfs.ext4", "-F", *MKFS_OPTIONS, "-L", DATA_LUKS_NAME, DATA_MAPPER])
 
     # The one moment an empty share is a fact rather than a guess: the
     # filesystem is new. The marker name lives in the Syncthing template, so

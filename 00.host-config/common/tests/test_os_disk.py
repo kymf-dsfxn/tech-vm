@@ -122,6 +122,11 @@ class VsCode(unittest.TestCase):
         self.assertEqual(str(Path(db).parent), f"{WORK}/cache")
         self.assertIn("${workspaceFolderBasename}", db)
 
+    def test_data_disk_formats_with_fewer_inodes(self):
+        data_disk = (COMMON / "guest-bin" / "data-disk").read_text(encoding="utf-8")
+        self.assertIn('MKFS_OPTIONS = ["-i", "65536"]', data_disk)
+        self.assertIn('["mkfs.ext4", "-F", *MKFS_OPTIONS,', data_disk)
+
     def test_data_disk_creates_the_cache_directory(self):
         data_disk = (COMMON / "guest-bin" / "data-disk").read_text(encoding="utf-8")
         self.assertIn('f"{DATA_WORK}/cache"', data_disk)

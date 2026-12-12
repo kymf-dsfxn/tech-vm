@@ -33,6 +33,8 @@ and is ported verbatim; deviations are listed in the port's commit message.
   with content stays, with a warning. Nothing is moved.
 - `init` and `unlock` open LUKS without `--allow-discards` (D5). A mapper that
   is already open keeps its flags.
+- `init` formats with one inode per 64 KiB (`mkfs.ext4 -i 65536`). A disk
+  formatted before 2.6.3 keeps its inode count.
   They write `share/.stignore` (`#include .stglobalignore`) only when
   `.stglobalignore` exists and `.stignore` does not, and never rewrite it.
 - `unlock` then runs `~/bin/ssh-keys-sync` as the named user when it is
